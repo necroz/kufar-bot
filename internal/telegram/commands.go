@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 
@@ -18,6 +19,24 @@ import (
 // errRuleSearchFailed скрывает подробности ошибки поиска, чтобы текст
 // пользовательского правила не попал в ответ или лог.
 var errRuleSearchFailed = errors.New("telegram: не удалось выполнить поиск по правилу")
+
+// handleStartCommand снимает паузу уведомлений у вызывающего пользователя:
+// после 403 его правила снова начинают опрашиваться до нового /start.
+func (b *Bot) handleStartCommand(m *tgbotapi.Message) error {
+	if b == nil || m == nil || m.From == nil || m.Chat == nil {
+		return nil
+	}
+	if b.store != nil {
+		now := time.Now()
+		if b.now != nil {
+			now = b.now()
+		}
+		if err := b.store.SetNotificationsPaused(m.From.ID, false, now); err != nil {
+			return err
+		}
+	}
+	return b.sendText(m.Chat.ID, "Здравствуйте! Я помогу следить за объявлениями Kufar. Используйте /help, чтобы увидеть команды.", nil)
+}
 
 // handleListCommand показывает только правила вызывающего пользователя.
 func (b *Bot) handleListCommand(ctx context.Context, m *tgbotapi.Message) error {
@@ -106,7 +125,8 @@ func (b *Bot) handleStatusCommand(ctx context.Context, m *tgbotapi.Message) erro
 	}
 	var sb strings.Builder
 	sb.WriteString("<b>Состояние бота</b>")
-	if b.statusSource != nil {
+	// Статус MQTT/планировщика видит только владелец инстанса.
+	if b.statusSource != nil && b.cfg.MQTT.OwnerTelegramID != 0 && m.From.ID == b.cfg.MQTT.OwnerTelegramID {
 		if status := strings.TrimSpace(b.statusSource()); status != "" {
 			sb.WriteString("\n")
 			sb.WriteString(html.EscapeString(status))
