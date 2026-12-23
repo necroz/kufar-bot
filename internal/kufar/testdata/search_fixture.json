@@ -1,0 +1,54 @@
+{
+  "ads": [
+    {
+      "ad_id": 1102362104,
+      "ad_link": "https://www.kufar.by/item/1102362104",
+      "subject": "Wi-Fi роутер Keenetic Giga",
+      "body": "Роутер в отличном состоянии, полный комплект.",
+      "body_short": null,
+      "price_byn": "25000",
+      "price_usd": "850",
+      "list_time": "2026-12-23T11:09:38Z",
+      "company_ad": false,
+      "category": "16070",
+      "ad_parameters": [
+        {"p": "category", "v": 16070, "vl": "Сетевое оборудование"},
+        {"p": "region", "v": 2, "vl": "Гомельская область"},
+        {"p": "area", "v": "5", "vl": "Гомель"},
+        {"p": "condition", "v": "1", "vl": "Б/у"}
+      ],
+      "images": [
+        {"id": "0000", "media_storage": "rms", "path": "adim1/41297192-2f00-41c6-992a-4a5d06552084.jpg", "yams_storage": false},
+        {"id": "1234567890", "media_storage": "yams", "path": "", "yams_storage": true}
+      ]
+    },
+    {
+      "ad_id": 1102362105,
+      "ad_link": "https://www.kufar.by/item/1102362105",
+      "subject": "Keenetic Lite",
+      "body": null,
+      "body_short": "Короткое описание Keenetic Lite",
+      "price_byn": "12000",
+      "price_usd": "400",
+      "list_time": "2026-12-23T12:00:00Z",
+      "company_ad": true,
+      "category": "16070",
+      "ad_parameters": [
+        {"p": "region", "v": 7, "vl": "Минск"},
+        {"p": "area", "v": "29", "vl": "Московский"},
+        {"p": "condition", "v": "2", "vl": "Новое"}
+      ],
+      "images": [
+        {"id": "0000", "media_storage": "rms", "path": "/adim1/another.jpg", "yams_storage": false}
+      ]
+    }
+  ],
+  "total": 88,
+  "pagination": {
+    "pages": [
+      {"label": "self", "num": 1, "token": null},
+      {"label": "next", "num": 2, "token": "eyJ0IjoiYWJzIiwiZiI6dHJ1ZSwicCI6MiwicGl0IjoiMjk5NjcyMjQifQ=="},
+      {"label": "", "num": 3, "token": "third-page-token"}
+    ]
+  }
+}
