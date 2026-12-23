@@ -2,6 +2,7 @@ package kufar
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -303,6 +304,98 @@ func TestSearchFailsAfterThreeAttempts(t *testing.T) {
 	}
 	if clk.sleeps[1] < 2*time.Second || clk.sleeps[1] > 2500*time.Millisecond {
 		t.Errorf("вторая пауза = %v", clk.sleeps[1])
+	}
+}
+
+func TestRetryAfterCapped(t *testing.T) {
+	fixture := readSearchFixture(t)
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&calls, 1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = w.Write(fixture)
+	}))
+	defer srv.Close()
+
+	clk := newFakeClock()
+	c := NewClient(srv.URL, 0, WithClock(clk.now, clk.sleep))
+	if _, err := c.Search(context.Background(), SearchRequest{Query: "Keenetic"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(clk.sleeps) != 1 {
+		t.Fatalf("паузы = %v, ожидалась одна", clk.sleeps)
+	}
+	if clk.sleeps[0] != maxRetryAfter {
+		t.Fatalf("пауза Retry-After = %v, ожидалось ограничение %v", clk.sleeps[0], maxRetryAfter)
+	}
+}
+
+func TestSleepContextRechecksAfterCustomSleep(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clk := newFakeClock()
+	sleep := func(d time.Duration) {
+		clk.sleeps = append(clk.sleeps, d)
+		cancel()
+	}
+	c := NewClient(srv.URL, 0, WithClock(clk.now, sleep))
+	_, err := c.Search(ctx, SearchRequest{Query: "Keenetic"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ошибка = %v, ожидалось context.Canceled", err)
+	}
+	if atomic.LoadInt32(&calls) != 1 {
+		t.Fatalf("запросов = %d, ожидался 1 после отмены во время паузы", calls)
+	}
+}
+
+func TestSleepInterruptedByContextCancel(t *testing.T) {
+	handled := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case handled <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := NewClient(srv.URL, 0)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Search(ctx, SearchRequest{Query: "Keenetic"})
+		done <- err
+	}()
+	select {
+	case <-handled:
+	case <-time.After(time.Second):
+		t.Fatal("сервер не получил запрос")
+	}
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	start := time.Now()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ошибка = %v, ожидалось context.Canceled", err)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("отмена заняла %v, ожидалось быстрое прерывание паузы", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Search не прервался после отмены контекста")
 	}
 }
 

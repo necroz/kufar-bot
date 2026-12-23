@@ -26,6 +26,8 @@ const (
 	maxBackoffJitter = 250 * time.Millisecond
 	// maxResponseBytes ограничивает размер читаемого ответа API.
 	maxResponseBytes = 10 << 20
+	// maxRetryAfter ограничивает серверную паузу 429, чтобы не блокировать воркер.
+	maxRetryAfter = 60 * time.Second
 	// browserUserAgent — браузерный User-Agent для публичного веб-API Kufar.
 	browserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
@@ -38,6 +40,9 @@ type Client struct {
 	minInterval time.Duration
 	now         func() time.Time
 	sleep       func(time.Duration)
+	// interruptibleSleep истинно для штатного time.Sleep: ожидание можно
+	// прервать отменой контекста. WithClock подменяет sleep целиком.
+	interruptibleSleep bool
 
 	rateMu      sync.Mutex
 	lastRequest time.Time
@@ -57,11 +62,12 @@ func NewClient(baseURL string, minInterval time.Duration, opts ...ClientOption) 
 		minInterval = minRequestIntervalFloor
 	}
 	c := &Client{
-		baseURL:     strings.TrimRight(baseURL, "/"),
-		httpClient:  &http.Client{Timeout: defaultRequestTimeout},
-		minInterval: minInterval,
-		now:         time.Now,
-		sleep:       time.Sleep,
+		baseURL:            strings.TrimRight(baseURL, "/"),
+		httpClient:         &http.Client{Timeout: defaultRequestTimeout},
+		minInterval:        minInterval,
+		now:                time.Now,
+		sleep:              time.Sleep,
+		interruptibleSleep: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -88,6 +94,7 @@ func WithClock(now func() time.Time, sleep func(time.Duration)) ClientOption {
 		}
 		if sleep != nil {
 			c.sleep = sleep
+			c.interruptibleSleep = false
 		}
 	}
 }
@@ -420,8 +427,18 @@ func (c *Client) sleepContext(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	c.sleep(d)
-	return nil
+	if c.interruptibleSleep {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+		}
+	} else {
+		c.sleep(d)
+	}
+	return ctx.Err()
 }
 
 // backoffDelay возвращает экспоненциальную паузу 1s, 2s, ... со случайной добавкой.
@@ -441,10 +458,17 @@ func parseRetryAfter(value string) time.Duration {
 		if seconds <= 0 {
 			return 0
 		}
-		return time.Duration(seconds) * time.Second
+		d := time.Duration(seconds) * time.Second
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
 	}
 	if when, err := http.ParseTime(value); err == nil {
 		if d := time.Until(when); d > 0 {
+			if d > maxRetryAfter {
+				return maxRetryAfter
+			}
 			return d
 		}
 	}
