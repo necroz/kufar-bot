@@ -43,6 +43,15 @@ func WithBotClock(now func() time.Time) BotOption {
 	}
 }
 
+// WithBotSleep заменяет паузу бота (для детерминированных тестов лимитов).
+func WithBotSleep(fn func(context.Context, time.Duration) error) BotOption {
+	return func(b *Bot) {
+		if fn != nil {
+			b.sleep = fn
+		}
+	}
+}
+
 // WithStatusSource подключает строку состояния монитора/MQTT для /admin.
 func WithStatusSource(fn func() string) BotOption {
 	return func(b *Bot) {
@@ -80,6 +89,8 @@ type Bot struct {
 	now             func() time.Time
 	statusSource    func() string
 	limiter         *rateLimiter
+	sender          *sendLimiter
+	sleep           func(context.Context, time.Duration) error
 	commandHandler  CommandHandler
 	callbackHandler CallbackHandler
 	textHandler     TextHandler
@@ -95,6 +106,7 @@ func NewBot(cfg config.Config, st *store.Store, svc *rules.Service, tg TelegramC
 		svc:     svc,
 		tg:      tg,
 		now:     time.Now,
+		sleep:   sleepWithContext,
 		dialogs: newDialogManager(),
 	}
 	for _, opt := range opts {
@@ -107,6 +119,7 @@ func NewBot(cfg config.Config, st *store.Store, svc *rules.Service, tg TelegramC
 	}
 	clock := b.now
 	b.limiter = newRateLimiter(func() time.Time { return clock() })
+	b.sender = newSendLimiter(func() time.Time { return clock() }, b.sleep)
 	return b
 }
 
