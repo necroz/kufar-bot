@@ -26,6 +26,20 @@ const (
 	seenPruneInterval = 24 * time.Hour
 	// latestAdsLimit — максимум объявлений в состоянии правила.
 	latestAdsLimit = 5
+	// maxPollBackoff — потолок экспоненциального backoff опроса правила.
+	maxPollBackoff = 30 * time.Minute
+	// breakerFailureThreshold — число подряд ошибок Search до предохранителя.
+	breakerFailureThreshold = 5
+	// breakerInitialCooldown — начальная пауза глобального предохранителя.
+	breakerInitialCooldown = 30 * time.Second
+	// breakerMaxCooldown — максимальная пауза глобального предохранителя.
+	breakerMaxCooldown = 15 * time.Minute
+
+	// Тексты уведомлений не содержат поисковых фраз и названий правил.
+	ownerPollProblemText   = "Kufar: не удалось получить объявления по вашему правилу после трёх ошибок подряд."
+	ownerPollRecoveredText = "Kufar: получение объявлений по вашему правилу восстановлено."
+	breakerOutageText      = "Kufar: 5 ошибок запросов подряд, опрос правил приостановлен."
+	breakerRecoveredText   = "Kufar: доступ к объявлениям восстановлен, опрос правил возобновлён."
 )
 
 // Notifier отправляет уведомления владельцам правил и администраторам.
@@ -62,6 +76,11 @@ type Monitor struct {
 	lastError string
 	queueSize int
 	lastPrune time.Time
+
+	breakerFailures int
+	breakerUntil    time.Time
+	breakerAlerted  bool
+	breakerCooldown time.Duration
 }
 
 // NewMonitor создаёт планировщик опроса правил.
@@ -80,6 +99,38 @@ func NewMonitor(st *store.Store, kc Searcher, n Notifier, pub Publisher, limits 
 		}
 	}
 	return m
+}
+
+// NextPollDelay вычисляет задержку до следующего опроса правила с учётом
+// экспоненциального backoff по числу последовательных ошибок и потолка 30 минут:
+// max(interval, min(30m, interval*2^failures)).
+func NextPollDelay(rule model.Rule, limits config.Limits) time.Duration {
+	interval := time.Duration(rule.IntervalSeconds) * time.Second
+	if rule.IntervalSeconds <= 0 && limits.DefaultIntervalSeconds > 0 {
+		interval = time.Duration(limits.DefaultIntervalSeconds) * time.Second
+	}
+	if interval < 0 {
+		interval = 0
+	}
+	if rule.ConsecutiveFailures <= 0 || interval == 0 {
+		return interval
+	}
+
+	delay := interval
+	for i := 0; i < rule.ConsecutiveFailures; i++ {
+		if delay >= maxPollBackoff {
+			delay = maxPollBackoff
+			break
+		}
+		delay *= 2
+		if delay > maxPollBackoff {
+			delay = maxPollBackoff
+		}
+	}
+	if delay < interval {
+		return interval
+	}
+	return delay
 }
 
 // Run тикает раз в секунду и вызывает RunOnce до отмены контекста.
@@ -139,23 +190,27 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 	m.setLastRun(now)
 	m.pruneSeenOnce(now)
 
+	blocked, probe := m.breakerState(now)
+	if blocked {
+		return nil
+	}
+
 	rules, err := m.st.ListActiveRules()
 	if err != nil {
 		m.setLastError(err)
 		return fmt.Errorf("rules: список активных правил: %w", err)
 	}
+	if probe {
+		return m.probeBreaker(ctx, rules, now)
+	}
 
 	due := make([]monitorDueRule, 0, len(rules))
 	for _, rule := range rules {
-		interval := time.Duration(rule.IntervalSeconds) * time.Second
-		if interval < 0 {
-			interval = 0
-		}
 		if rule.LastPollAt == nil {
 			due = append(due, monitorDueRule{rule: rule})
 			continue
 		}
-		dueTime := rule.LastPollAt.Add(interval)
+		dueTime := rule.LastPollAt.Add(NextPollDelay(rule, m.limits))
 		if !now.Before(dueTime) {
 			due = append(due, monitorDueRule{rule: rule, due: dueTime})
 		}
@@ -201,11 +256,12 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 
 	observed := make(map[int64]*monitorObserved)
 	ruleFailed := make(map[int64]bool)
-	for _, group := range groups {
+	ownerWarned := make(map[int64]bool)
+	for groupIdx, group := range groups {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ads, err := m.fetchGroup(ctx, group.req, maxPages)
+		ads, err := m.fetchGroup(ctx, group.req, maxPages, now)
 		if err != nil {
 			ids := make([]int64, 0, len(group.rules))
 			for _, rule := range group.rules {
@@ -216,9 +272,25 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 			slog.Error("ошибка опроса Kufar", "rule_ids", ids, "error", text)
 			for _, rule := range group.rules {
 				ruleFailed[rule.ID] = true
-				if _, recErr := m.st.RecordPollFailure(rule.ID, now, text); recErr != nil {
+				count, recErr := m.st.RecordPollFailure(rule.ID, now, text)
+				if recErr != nil {
 					slog.Error("не удалось записать ошибку опроса", "rule_id", rule.ID, "error", recErr)
+					continue
 				}
+				if count == 3 && !ownerWarned[rule.OwnerID] {
+					ownerWarned[rule.OwnerID] = true
+					m.notifyOwnerProblem(ctx, rule.OwnerID, ownerPollProblemText)
+				}
+			}
+			if m.breakerBlocked(now) {
+				// Предохранитель сработал: оставшиеся группы в этом цикле
+				// не опрашиваем и не считаем их успешными.
+				for _, rest := range groups[groupIdx+1:] {
+					for _, rule := range rest.rules {
+						ruleFailed[rule.ID] = true
+					}
+				}
+				break
 			}
 			continue
 		}
@@ -257,8 +329,9 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-func (m *Monitor) fetchGroup(ctx context.Context, base kufar.SearchRequest, maxPages int) ([]kufar.Ad, error) {
+func (m *Monitor) fetchGroup(ctx context.Context, base kufar.SearchRequest, maxPages int, now time.Time) ([]kufar.Ad, error) {
 	if m.kc == nil {
+		m.registerBreakerFailure(ctx, now)
 		return nil, fmt.Errorf("rules: поисковый клиент не настроен")
 	}
 	var ads []kufar.Ad
@@ -273,8 +346,12 @@ func (m *Monitor) fetchGroup(ctx context.Context, base kufar.SearchRequest, maxP
 		req.Cursor = cursor
 		resp, err := m.kc.Search(ctx, req)
 		if err != nil {
+			if ctx.Err() == nil {
+				m.registerBreakerFailure(ctx, now)
+			}
 			return nil, err
 		}
+		m.registerBreakerSuccess(ctx)
 		ads = append(ads, resp.Ads...)
 		if resp.NextCursor == "" {
 			break
@@ -282,6 +359,132 @@ func (m *Monitor) fetchGroup(ctx context.Context, base kufar.SearchRequest, maxP
 		cursor = resp.NextCursor
 	}
 	return ads, nil
+}
+
+// probeBreaker выполняет ровно один пробный Search после cooldown. Он не
+// запускает полный опрос правил: при успехе предохранитель сбрасывается и
+// администраторы получают сообщение о восстановлении, при ошибке cooldown
+// удваивается.
+func (m *Monitor) probeBreaker(ctx context.Context, rules []model.Rule, now time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	req, ok := monitorProbeRequest(rules)
+	if !ok {
+		return nil
+	}
+	if m.kc == nil {
+		m.registerBreakerFailure(ctx, now)
+		return nil
+	}
+	if _, err := m.kc.Search(ctx, req); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		m.registerBreakerFailure(ctx, now)
+		text := monitorErrorText(err, rules)
+		m.setLastErrorText(text)
+		slog.Error("пробный запрос Kufar не удался", "error", text)
+		return nil
+	}
+	m.registerBreakerSuccess(ctx)
+	return nil
+}
+
+func monitorProbeRequest(rules []model.Rule) (kufar.SearchRequest, bool) {
+	for _, rule := range rules {
+		for _, query := range rule.Queries {
+			if strings.TrimSpace(query) == "" {
+				continue
+			}
+			req := BuildSearchRequest(rule, query, "lst.d", "")
+			req.Size = defaultSearchSize
+			return req, true
+		}
+	}
+	return kufar.SearchRequest{}, false
+}
+
+func (m *Monitor) breakerState(now time.Time) (blocked, probe bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.breakerUntil.IsZero() {
+		return false, false
+	}
+	if now.Before(m.breakerUntil) {
+		return true, false
+	}
+	return false, true
+}
+
+func (m *Monitor) breakerBlocked(now time.Time) bool {
+	blocked, _ := m.breakerState(now)
+	return blocked
+}
+
+// breakerFailure учитывает очередную ошибку Search и сообщает, нужно ли
+// впервые уведомить администраторов о срабатывании предохранителя.
+func (m *Monitor) breakerFailure(now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.breakerFailures++
+	if m.breakerAlerted {
+		if m.breakerCooldown <= 0 {
+			m.breakerCooldown = breakerInitialCooldown
+		}
+		m.breakerCooldown *= 2
+		if m.breakerCooldown > breakerMaxCooldown {
+			m.breakerCooldown = breakerMaxCooldown
+		}
+		m.breakerUntil = now.Add(m.breakerCooldown)
+		return false
+	}
+	if m.breakerFailures < breakerFailureThreshold {
+		return false
+	}
+	m.breakerAlerted = true
+	if m.breakerCooldown <= 0 {
+		m.breakerCooldown = breakerInitialCooldown
+	}
+	m.breakerUntil = now.Add(m.breakerCooldown)
+	return true
+}
+
+func (m *Monitor) registerBreakerFailure(ctx context.Context, now time.Time) {
+	if m.breakerFailure(now) {
+		m.notifyAdmins(ctx, breakerOutageText)
+	}
+}
+
+func (m *Monitor) registerBreakerSuccess(ctx context.Context) {
+	m.mu.Lock()
+	wasAlerted := m.breakerAlerted
+	m.breakerFailures = 0
+	m.breakerUntil = time.Time{}
+	m.breakerAlerted = false
+	m.breakerCooldown = 0
+	m.mu.Unlock()
+	if wasAlerted {
+		m.notifyAdmins(ctx, breakerRecoveredText)
+	}
+}
+
+func (m *Monitor) notifyOwnerProblem(ctx context.Context, ownerID int64, text string) {
+	if m.n == nil {
+		return
+	}
+	if err := m.n.NotifyOwnerProblem(ctx, ownerID, text); err != nil {
+		slog.Error("не удалось отправить предупреждение владельцу", "owner_id", ownerID, "error", err)
+	}
+}
+
+func (m *Monitor) notifyAdmins(ctx context.Context, text string) {
+	if m.n == nil {
+		return
+	}
+	if err := m.n.NotifyAdmins(ctx, text); err != nil {
+		slog.Error("не удалось отправить уведомление администраторам", "error", err)
+	}
 }
 
 func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []kufar.Ad, now time.Time) {
@@ -332,6 +535,8 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 	if err := m.st.RecordPollSuccess(rule.ID, now, lastNew); err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))
 		slog.Error("не удалось записать успешный опрос", "rule_id", rule.ID, "error", err)
+	} else if rule.ConsecutiveFailures > 0 {
+		m.notifyOwnerProblem(ctx, rule.OwnerID, ownerPollRecoveredText)
 	}
 }
 
