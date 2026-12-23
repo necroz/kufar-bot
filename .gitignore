@@ -1,1 +1,7 @@
 .worktrees/
+.env
+.env.*
+!.env.example
+data/
+*.db
+kufar-bot
