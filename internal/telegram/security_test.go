@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -591,6 +592,103 @@ func TestRunConfigAndCancellation(t *testing.T) {
 	if !stopped {
 		t.Fatal("StopReceivingUpdates не вызван")
 	}
+}
+
+func TestPollingTransportErrorHidesToken(t *testing.T) {
+	const token = "123:super-secret-token"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"Test","username":"test_bot"}}`))
+			return
+		}
+		// Обрываем соединение на getUpdates, чтобы клиент получил сетевую
+		// ошибку, URL которой содержит токен бота.
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	api, err := tgbotapi.NewBotAPIWithClient(token, srv.URL+"/bot%s/%s", srv.Client())
+	if err != nil {
+		t.Fatalf("NewBotAPIWithClient: %v", err)
+	}
+	client := &apiClient{api: api}
+
+	oldLogger := slog.Default()
+	buf := &lockedBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+
+	updates := client.GetUpdatesChan(tgbotapi.UpdateConfig{Timeout: 30})
+	deadline := time.Now().Add(3 * time.Second)
+	for !strings.Contains(buf.String(), "ошибка получения обновлений Telegram") {
+		if time.Now().After(deadline) {
+			client.StopReceivingUpdates()
+			t.Fatalf("ошибка опроса не залогирована: %q", buf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	client.StopReceivingUpdates()
+	client.StopReceivingUpdates() // повторная остановка безопасна
+	select {
+	case _, ok := <-updates:
+		if ok {
+			t.Fatal("неожиданное обновление в канале")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("канал обновлений не закрыт после остановки")
+	}
+
+	logText := buf.String()
+	if strings.Contains(logText, token) {
+		t.Fatalf("токен попал в лог: %q", logText)
+	}
+	if !strings.Contains(logText, "[скрыто]") {
+		t.Fatalf("в логе нет замаскированного URL: %q", logText)
+	}
+
+	raw := errors.New(`Post "https://api.telegram.org/bot` + token + `/getUpdates": dial tcp: refused`)
+	safe := client.sanitizePollError(raw)
+	if safe == nil {
+		t.Fatal("sanitizePollError вернул nil")
+	}
+	if strings.Contains(safe.Error(), token) {
+		t.Fatalf("очищенная ошибка содержит токен: %q", safe.Error())
+	}
+	if !strings.Contains(safe.Error(), "[скрыто]") {
+		t.Fatalf("очищенная ошибка не содержит маркер: %q", safe.Error())
+	}
+
+	if got := pollRetryDelay(&RateLimitError{RetryAfter: 7 * time.Second}); got != 7*time.Second {
+		t.Fatalf("pollRetryDelay(429)=%v, ожидалось 7s", got)
+	}
+	if got := pollRetryDelay(errors.New("network")); got != pollErrorRetryDelay {
+		t.Fatalf("pollRetryDelay(network)=%v, ожидалось %v", got, pollErrorRetryDelay)
+	}
+}
+
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 type apiTestServer struct {

@@ -3,10 +3,17 @@ package telegram
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+)
+
+const (
+	pollErrorRetryDelay = 3 * time.Second
+	pollUpdatesBuffer   = 100
 )
 
 // Messenger — минимальный интерфейс отправки сообщений в Telegram.
@@ -43,6 +50,10 @@ func (e *RateLimitError) Error() string {
 // apiClient — обёртка над tgbotapi.BotAPI с преобразованием ошибок Telegram.
 type apiClient struct {
 	api *tgbotapi.BotAPI
+
+	mu      sync.Mutex
+	stopCh  chan struct{}
+	stopped bool
 }
 
 // NewTelegramClient создаёт Telegram-клиент по токену бота.
@@ -110,20 +121,112 @@ func (c *apiClient) AnswerCallback(callbackID, text string) error {
 	return c.mapError(err)
 }
 
-// GetUpdatesChan запускает получение обновлений через long polling.
+// GetUpdatesChan запускает собственный long polling, чтобы ошибки сети с
+// токеном в URL не попадали в лог через внутренний логгер tgbotapi.
 func (c *apiClient) GetUpdatesChan(config tgbotapi.UpdateConfig) tgbotapi.UpdatesChannel {
+	ch := make(chan tgbotapi.Update, pollUpdatesBuffer)
 	if c == nil || c.api == nil {
-		ch := make(chan tgbotapi.Update)
 		close(ch)
 		return ch
 	}
-	return c.api.GetUpdatesChan(config)
+
+	c.mu.Lock()
+	if c.stopCh == nil {
+		c.stopCh = make(chan struct{})
+	}
+	stopCh := c.stopCh
+	stopped := c.stopped
+	c.mu.Unlock()
+	if stopped {
+		close(ch)
+		return ch
+	}
+
+	api := c.api
+	go func() {
+		defer close(ch)
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+
+			updates, err := api.GetUpdates(config)
+			if err != nil {
+				safeErr := c.sanitizePollError(err)
+				delay := pollRetryDelay(safeErr)
+				select {
+				case <-stopCh:
+					return
+				default:
+				}
+				slog.Error("ошибка получения обновлений Telegram", "error", safeErr, "retry_in", delay)
+				if !waitPollDelay(delay, stopCh) {
+					return
+				}
+				continue
+			}
+			for _, update := range updates {
+				if update.UpdateID < config.Offset {
+					continue
+				}
+				config.Offset = update.UpdateID + 1
+				select {
+				case ch <- update:
+				case <-stopCh:
+					return
+				}
+			}
+		}
+	}()
+	return ch
 }
 
-// StopReceivingUpdates останавливает получение обновлений.
+// StopReceivingUpdates останавливает цикл long polling и закрывает канал.
 func (c *apiClient) StopReceivingUpdates() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped {
+		return
+	}
+	c.stopped = true
+	if c.stopCh == nil {
+		c.stopCh = make(chan struct{})
+	}
+	close(c.stopCh)
+}
+
+// sanitizePollError маппит и очищает ошибку опроса от токена бота.
+func (c *apiClient) sanitizePollError(err error) error {
+	token := ""
 	if c != nil && c.api != nil {
-		c.api.StopReceivingUpdates()
+		token = c.api.Token
+	}
+	return sanitizeError(err, token)
+}
+
+// pollRetryDelay выбирает паузу перед повтором опроса, учитывая Retry-After.
+func pollRetryDelay(err error) time.Duration {
+	var rateErr *RateLimitError
+	if errors.As(err, &rateErr) && rateErr != nil && rateErr.RetryAfter > 0 {
+		return rateErr.RetryAfter
+	}
+	return pollErrorRetryDelay
+}
+
+// waitPollDelay ждёт паузу или сигнал остановки; false — пора завершаться.
+func waitPollDelay(delay time.Duration, stopCh <-chan struct{}) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-stopCh:
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
