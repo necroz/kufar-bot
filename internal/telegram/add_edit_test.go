@@ -488,9 +488,14 @@ func TestCatAndHelpCancel(t *testing.T) {
 	}
 	env.send(t, ownerA, "/help")
 	help := env.tg.lastSent().text
-	for _, want := range []string{"/add", "/cat", "/cancel", "/help"} {
+	for _, want := range []string{"/add", "/cat", "/cancel", "/help", "&lt;id&gt;", "&lt;текст&gt;", "&lt;ссылка Kufar&gt;"} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("/help не содержит %q: %q", want, help)
+		}
+	}
+	for _, raw := range []string{"<id>", "<текст>", "<ссылка Kufar>"} {
+		if strings.Contains(help, raw) {
+			t.Fatalf("/help содержит неэкранированный HTML %q: %q", raw, help)
 		}
 	}
 

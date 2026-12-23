@@ -207,7 +207,7 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 	case "start":
 		return b.sendText(m.Chat.ID, "Здравствуйте! Я помогу следить за объявлениями Kufar. Используйте /help, чтобы увидеть команды.", nil)
 	case "help":
-		return b.sendText(m.Chat.ID, "Команды:\n/add — создать правило или /add <ссылка Kufar>\n/list — мои правила\n/edit <id> — изменить правило\n/show <id> — показать лоты\n/status — статус\n/cat <текст> — категории Kufar\n/help — помощь\n/cancel — отменить текущий диалог\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
+		return b.sendText(m.Chat.ID, "Команды:\n/add — создать правило или /add &lt;ссылка Kufar&gt;\n/list — мои правила\n/edit &lt;id&gt; — изменить правило\n/show &lt;id&gt; — показать лоты\n/status — статус\n/cat &lt;текст&gt; — категории Kufar\n/help — помощь\n/cancel — отменить текущий диалог\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
 	case "list":
 		return b.handleListCommand(ctx, m)
 	case "show":
