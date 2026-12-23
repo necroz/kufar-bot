@@ -156,6 +156,29 @@ func TestServiceCreateRuleSetsOwnerAndBaseline(t *testing.T) {
 	}
 }
 
+func TestServiceCreateRulePublishesDiscovery(t *testing.T) {
+	st := newServiceTestStore(t)
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	mustServiceUser(t, st, 42, "alice", now)
+	pub := &fakePublisher{}
+	svc := NewService(st, &fakeSearcher{}, serviceTestLimits(), pub, WithServiceClock(func() time.Time { return now }))
+
+	created, err := svc.CreateRule(context.Background(), 42, serviceValidRule("iphone", "iphone"))
+	if err != nil {
+		t.Fatalf("CreateRule: %v", err)
+	}
+	if len(pub.discoveries) != 1 {
+		t.Fatalf("PublishDiscovery вызван %d раз, ожидалось 1", len(pub.discoveries))
+	}
+	published := pub.discoveries[0]
+	if published.ID != created.ID || published.ID <= 0 {
+		t.Fatalf("PublishDiscovery получил ID=%d, ожидался %d", published.ID, created.ID)
+	}
+	if published.OwnerID != 42 || published.Name != "iphone" || !published.BaselineAt.Equal(now) {
+		t.Fatalf("PublishDiscovery получил %+v", published)
+	}
+}
+
 func TestServiceQuotaAndOwnership(t *testing.T) {
 	st := newServiceTestStore(t)
 	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)

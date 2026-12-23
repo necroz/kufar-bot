@@ -131,6 +131,9 @@ func (s *Service) CreateRule(ctx context.Context, ownerID int64, r model.Rule) (
 		return model.Rule{}, err
 	}
 	r.ID = id
+	if s.pub != nil {
+		s.pub.PublishDiscovery(r)
+	}
 	return r, nil
 }
 
