@@ -190,13 +190,21 @@ func (b *Bot) handleRuleToggleCallback(ctx context.Context, q *tgbotapi.Callback
 }
 
 func (b *Bot) handleRuleEditCallback(ctx context.Context, q *tgbotapi.CallbackQuery, ownerID, ruleID int64) error {
-	if _, err := b.ownedRule(ctx, ownerID, ruleID); err != nil {
+	rule, err := b.ownedRule(ctx, ownerID, ruleID)
+	if err != nil {
 		if errors.Is(err, rules.ErrNotFound) {
 			return b.answerRuleNotFound(q)
 		}
 		return err
 	}
-	return b.tg.AnswerCallback(q.ID, "Редактирование пока недоступно")
+	if err := b.tg.AnswerCallback(q.ID, "Редактирование"); err != nil {
+		return err
+	}
+	chatID := ownerID
+	if q.Message != nil && q.Message.Chat != nil {
+		chatID = q.Message.Chat.ID
+	}
+	return b.sendEditMenu(chatID, rule)
 }
 
 func (b *Bot) handleRuleDeleteRequest(ctx context.Context, q *tgbotapi.CallbackQuery, ownerID, ruleID int64) error {

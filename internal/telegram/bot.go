@@ -83,17 +83,19 @@ type Bot struct {
 	commandHandler  CommandHandler
 	callbackHandler CallbackHandler
 	textHandler     TextHandler
+	dialogs         *dialogManager
 }
 
 // NewBot создаёт бота. Токен не сохраняется в полях и не попадает в логи;
 // список администраторов берётся только из cfg.AdminIDs.
 func NewBot(cfg config.Config, st *store.Store, svc *rules.Service, tg TelegramClient, opts ...BotOption) *Bot {
 	b := &Bot{
-		cfg:   cfg,
-		store: st,
-		svc:   svc,
-		tg:    tg,
-		now:   time.Now,
+		cfg:     cfg,
+		store:   st,
+		svc:     svc,
+		tg:      tg,
+		now:     time.Now,
+		dialogs: newDialogManager(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -193,6 +195,9 @@ func (b *Bot) handleCallback(ctx context.Context, q *tgbotapi.CallbackQuery) err
 func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user model.User) error {
 	cmd, args, ok := parseCommand(m.Text)
 	if !ok {
+		if handled, err := b.handleDialogText(ctx, m, user); err != nil || handled {
+			return err
+		}
 		if b.textHandler != nil {
 			return b.textHandler(ctx, m, user)
 		}
@@ -202,15 +207,21 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 	case "start":
 		return b.sendText(m.Chat.ID, "Здравствуйте! Я помогу следить за объявлениями Kufar. Используйте /help, чтобы увидеть команды.", nil)
 	case "help":
-		return b.sendText(m.Chat.ID, "Команды:\n/list — мои правила\n/show <id> — показать лоты\n/status — статус\n/help — помощь\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
+		return b.sendText(m.Chat.ID, "Команды:\n/add — создать правило или /add <ссылка Kufar>\n/list — мои правила\n/edit <id> — изменить правило\n/show <id> — показать лоты\n/status — статус\n/cat <текст> — категории Kufar\n/help — помощь\n/cancel — отменить текущий диалог\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
 	case "list":
 		return b.handleListCommand(ctx, m)
 	case "show":
 		return b.handleShowCommand(ctx, m, args)
 	case "status":
 		return b.handleStatusCommand(ctx, m)
+	case "add":
+		return b.handleAddCommand(ctx, m, args)
+	case "edit":
+		return b.handleEditCommand(ctx, m, args)
+	case "cat":
+		return b.handleCatCommand(ctx, m, args)
 	case "cancel":
-		return b.sendText(m.Chat.ID, "Отменено.", nil)
+		return b.handleCancelCommand(m)
 	case "delete_me":
 		return b.handleDeleteMe(m)
 	case "admin":
@@ -233,6 +244,9 @@ func (b *Bot) dispatchCallback(ctx context.Context, q *tgbotapi.CallbackQuery, u
 		return b.handleDeleteMeAnswer(ctx, q, false)
 	}
 	if handled, err := b.handleRuleCallback(ctx, q, user); err != nil || handled {
+		return err
+	}
+	if handled, err := b.handleDialogCallback(ctx, q, user); err != nil || handled {
 		return err
 	}
 	if b.callbackHandler != nil {
