@@ -1,0 +1,22 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_PATH: ${DATABASE_PATH:-/data/kufar-bot.db}
+      MQTT_URL: ${MQTT_URL:-tcp://mosquitto:1883}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    ports:
+      - "${MQTT_BIND_IP:-127.0.0.1}:1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./data/mosquitto/passwd:/mosquitto/config/passwd:ro
+      - ./data/mosquitto:/mosquitto/data
+    restart: unless-stopped

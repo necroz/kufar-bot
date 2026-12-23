@@ -1,0 +1,325 @@
+# kufar-bot
+
+Telegram-бот на Go для мониторинга объявлений на [Kufar](https://kufar.by) с
+личными правилами поиска, уведомлениями о новых лотах в Telegram и опциональной
+публикацией в MQTT/Home Assistant. Бот работает через long polling (публичный
+IP и вебхук не нужны), хранит данные в SQLite и поставляется с `docker-compose`
+вместе с брокером Mosquitto.
+
+## Возможности
+
+- Личные правила поиска: поисковые фразы, include/exclude-слова,
+  цена, регион/город, категория, состояние, продавец, фото, доставка, обмен,
+  интервал проверки.
+- Уведомления о новых объявлениях в Telegram: фото (или текст-fallback),
+  цена в BYN, локация, описание и кнопка «Открыть на Kufar».
+- Команды: `/start`, `/help`, `/add`, `/list`, `/show <id>`, `/status`,
+  `/edit <id>`, `/cat <текст>`, `/cancel`, `/delete_me`, `/admin`.
+- Импорт фильтров по ссылке Kufar (без скачивания страницы), справочник
+  регионов и категорий.
+- MQTT discovery для Home Assistant, состояние правил и события о новых лотах
+  (только для правил владельца инстанса).
+- Два режима доступа: закрытый (`ACCESS_MODE=closed`) и публичный
+  (`ACCESS_MODE=open`) с квотами, антиспамом и блокировкой пользователей.
+
+## Безопасность
+
+- Секреты (токен Telegram, пароли MQTT) хранятся только в `.env` или переменных
+  окружения. `.env` и каталог `data/` исключены из git.
+- Администраторы задаются исключительно переменной `ADMIN_TELEGRAM_IDS`.
+  В Базе данных нет признака администратора, выдать админские права командой
+  или кнопкой нельзя. Заблокировать администратора (в том числе себя) нельзя.
+- Каждое правило принадлежит создавшему его пользователю. Пользователь видит,
+  редактирует и удаляет только свои правила; админ не просматривает содержимое
+  чужих правил — только статистику, список пользователей и блокировку.
+- В логах нет Telegram-токена, паролей MQTT, текстов сообщений пользователей и
+  содержимого чужих правил. SQL-запросы параметризованы.
+- Mosquitto требует авторизацию (`allow_anonymous false`), пароль хранится
+  только в виде хеша в `data/mosquitto/passwd` (не коммитится). Порт 1883 по
+  умолчанию привязан к `127.0.0.1`; для Home Assistant укажите WireGuard-адрес
+  VPS в `MQTT_BIND_IP`.
+- В публичном режиме (`ACCESS_MODE=open`) любой пользователь Telegram может
+  создать аккаунт и правила. Владелец инстанса должен следить за лимитами и
+  блокировать злоупотребления через `/admin`.
+
+## Требования
+
+- Docker и Docker Compose v2 (для деплоя).
+- Go 1.24+ (для локальной разработки и тестов).
+
+## Быстрый старт (Docker Compose)
+
+1. Создайте `.env` из примера и заполните значения:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Обязательно укажите `TELEGRAM_BOT_TOKEN`, `ADMIN_TELEGRAM_IDS` и, если нужен
+   MQTT, — `MQTT_OWNER_TELEGRAM_ID`, `MQTT_USERNAME` и `MQTT_PASSWORD`.
+
+2. Подготовьте каталоги данных с правами для non-root пользователей
+   контейнеров (бот — UID 10001, Mosquitto — UID 1883):
+
+   ```bash
+   mkdir -p data data/mosquitto
+   sudo chown 10001:10001 data
+   sudo chown 1883:1883 data/mosquitto
+   ```
+
+3. Создайте файл паролей Mosquitto (пароль берётся из `.env`, в лог не
+   выводится):
+
+   ```bash
+   ./scripts/make-mosquitto-passwd.sh
+   ```
+
+4. Запустите сервисы:
+
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f bot
+   ```
+
+   Данные (SQLite и состояние Mosquitto) сохраняются в `./data`.
+
+5. Остановка:
+
+   ```bash
+   docker compose down
+   ```
+
+## Настройка BotFather
+
+1. Создайте бота у [@BotFather](https://t.me/BotFather) командой `/newbot` и
+   получите токен.
+2. При желании задайте описание и аватар (`/setdescription`, `/setuserpic`).
+3. Команды можно прописать через `/setcommands`:
+
+   ```text
+   start - Начать работу
+   help - Справка
+   add - Добавить правило
+   list - Мои правила
+   show - Показать правило и лоты
+   status - Состояние бота
+   edit - Изменить правило
+   cat - Найти категорию Kufar
+   cancel - Отменить действие
+   delete_me - Удалить мои данные
+   admin - Администрирование
+   ```
+
+4. Вставьте токен в `TELEGRAM_BOT_TOKEN` в `.env`. Группы не поддерживаются —
+   только личные чаты.
+
+## Переменные окружения (`.env`)
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | — (обязательно) | Токен бота от BotFather |
+| `ADMIN_TELEGRAM_IDS` | — (обязательно) | ID администраторов через запятую |
+| `ACCESS_MODE` | `closed` | `closed` или `open` |
+| `TELEGRAM_ALLOWED_USER_IDS` | пусто | Белый список ID для `closed` |
+| `MQTT_OWNER_TELEGRAM_ID` | пусто | Владелец MQTT-публикаций; пусто — MQTT выключен |
+| `MQTT_URL` | `tcp://mosquitto:1883` | Адрес брокера |
+| `MQTT_USERNAME` | `kufar-bot` | Логин MQTT |
+| `MQTT_PASSWORD` | пусто | Пароль MQTT |
+| `MQTT_BIND_IP` | `127.0.0.1` | IP для порта 1883 в compose |
+| `MQTT_DISCOVERY_PREFIX` | `homeassistant` | Префикс discovery HA |
+| `MQTT_TOPIC_PREFIX` | `kufar-bot` | Префикс топиков |
+| `DATABASE_PATH` | `/data/kufar-bot.db` | Путь к SQLite |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `MAX_RULES_PER_USER` | `3` | Правил на пользователя |
+| `DEFAULT_RULE_INTERVAL_SECONDS` | `120` | Интервал проверки по умолчанию |
+| `MIN_RULE_INTERVAL_SECONDS` | `60` | Минимальный интервал |
+| `MAX_QUERIES_PER_RULE` | `3` | Поисковых фраз в правиле |
+| `MAX_KEYWORDS_PER_LIST` | `20` | Слов в include/exclude |
+| `MAX_KEYWORD_LENGTH` | `50` | Длина слова |
+| `MAX_QUERY_LENGTH` | `100` | Длина поисковой фразы |
+| `MAX_NAME_LENGTH` | `64` | Длина имени правила |
+| `MAX_PAGES_PER_QUERY` | `2` | Страниц Kufar на запрос |
+| `KUFAR_MIN_REQUEST_INTERVAL` | `400ms` | Минимальная пауза между запросами к Kufar |
+
+## Локальная разработка
+
+```bash
+cp .env.example .env
+# заполните TELEGRAM_BOT_TOKEN и ADMIN_TELEGRAM_IDS
+go run ./cmd/kufar-bot
+```
+
+Для локального запуска без Mosquitto оставьте `MQTT_OWNER_TELEGRAM_ID` пустым —
+Telegram-часть продолжит работать.
+
+## Тесты и проверки
+
+```bash
+CGO_ENABLED=0 go build ./cmd/kufar-bot
+go vet ./...
+go test ./...
+gofmt -l .
+```
+
+Проверка конфигурации Compose и отсутствия секретов:
+
+```bash
+cp .env.example .env
+docker compose config >/dev/null
+rm .env
+git grep -nE 'BOT_TOKEN=.+|MQTT_PASSWORD=.+|PASSWORD=.+' -- ':!*.example' || true
+```
+
+## Mosquitto и WireGuard
+
+- Сервис `mosquitto` использует образ `eclipse-mosquitto:2`, конфиг
+  `mosquitto/mosquitto.conf`, файл паролей `data/mosquitto/passwd` и хранит
+  persistent-данные в `data/mosquitto/`.
+- В конфиге включены `allow_anonymous false`, `password_file` и `persistence`.
+- Порт публикуется как `${MQTT_BIND_IP:-127.0.0.1}:1883:1883`. Не открывайте 1883
+  в интернет. Рекомендуемый вариант — WireGuard-адрес VPS (например,
+  `MQTT_BIND_IP=10.8.0.1`), доступный только участникам вашей VPN-сети.
+- Пароль MQTT генерируйте случайным (например, `openssl rand -base64 24`),
+  записывайте в `MQTT_PASSWORD` в `.env` и пересоздавайте passwd-файл командой
+  `./scripts/make-mosquitto-passwd.sh` после изменения пароля или логина.
+
+## MQTT-интеграция Home Assistant
+
+1. Убедитесь, что Home Assistant и VPS соединены через WireGuard и с HA
+   доступен `MQTT_BIND_IP:1883`.
+2. В Home Assistant откройте **Настройки → Устройства и службы → Добавить
+   интеграцию → MQTT**.
+3. Укажите:
+   - брокер: WireGuard-адрес VPS (например, `10.8.0.1`);
+   - порт: `1883`;
+   - логин и пароль: значения `MQTT_USERNAME` и `MQTT_PASSWORD` из `.env`;
+   - при желании включите discovery (он уже включён по умолчанию).
+4. Задайте `MQTT_OWNER_TELEGRAM_ID` в `.env` и перезапустите бота. Сущности
+   правил владельца появятся автоматически в устройстве «Kufar Bot»:
+   `sensor` count, `sensor` min_price, `sensor` last_new_at и `binary_sensor`
+   has_matches.
+
+Топики:
+
+- `kufar-bot/status` — `online`/`offline` (retained, LWT);
+- `kufar-bot/rules/<id>/state` — состояние правила (retained JSON);
+- `kufar-bot/rules/<id>/new` — событие о новом лоте (JSON, не retained);
+- `homeassistant/...` — discovery-конфиги.
+
+MQTT необязателен: при недоступном брокере бот продолжает опрос Kufar и
+уведомления в Telegram, а MQTT переподключается в фоне. События `…/new`
+доставляются fire-and-forget и при недоступном брокере могут теряться;
+надёжный канал уведомлений — Telegram.
+
+### Пример автоматизации Home Assistant
+
+```yaml
+alias: Kufar Bot — новый лот
+triggers:
+  - trigger: mqtt
+    topic: kufar-bot/rules/1/new
+conditions: []
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      title: "Kufar: {{ trigger.payload_json.title }}"
+      message: >-
+        {{ trigger.payload_json.price }} BYN —
+        {{ trigger.payload_json.location }}
+      data:
+        url: "{{ trigger.payload_json.url }}"
+mode: queued
+```
+
+Замените `1` на ID своего правила в Telegram (`/list`), а
+`notify.mobile_app_phone` — на имя вашего сервиса уведомлений.
+
+## Публичный бот
+
+По умолчанию бот работает в закрытом режиме (`ACCESS_MODE=closed`): доступ
+имеют только ID из `TELEGRAM_ALLOWED_USER_IDS` и администраторы из
+`ADMIN_TELEGRAM_IDS`.
+
+Чтобы сделать бота публичным, установите:
+
+```dotenv
+ACCESS_MODE=open
+ADMIN_TELEGRAM_IDS=ваш_telegram_id
+MQTT_OWNER_TELEGRAM_ID=ваш_telegram_id
+```
+
+Что важно знать:
+
+- Любой пользователь Telegram может начать работу и создать правила. Учётные
+  записи и правила изолированы по владельцу.
+- Администраторы (`ADMIN_TELEGRAM_IDS`) всегда имеют доступ и команду `/admin`.
+  Без хотя бы одного администратора бот не стартует; заблокировать
+  администратора нельзя.
+- Действуют квоты из `.env`: `MAX_RULES_PER_USER`, интервалы
+  `MIN_RULE_INTERVAL_SECONDS`–3600, `MAX_QUERIES_PER_RULE`,
+  `MAX_KEYWORDS_PER_LIST`, `MAX_KEYWORD_LENGTH`, `MAX_QUERY_LENGTH`,
+  `MAX_NAME_LENGTH`, `MAX_PAGES_PER_QUERY`, а также антиспам команд
+  (burst 5, 1 действие/сек на пользователя) и лимит 5 отдельных карточек за
+  цикл (остальное — дайджестом).
+- MQTT/Home Assistant получают только правила пользователя
+  `MQTT_OWNER_TELEGRAM_ID`. Правила остальных пользователей в MQTT не
+  публикуются. Если переменная пуста, MQTT отключён.
+- `/delete_me` (с подтверждением) удаляет правила, историю `seen` и запись
+  пользователя. Действие необратимо; история уведомлений в Telegram остаётся.
+- Блокировка: `/admin block <telegram_id>` и `/admin unblock <telegram_id>`.
+  Заблокированный пользователь не может пользоваться ботом; его правила не
+  опрашиваются. В публичном режиме он получает сообщение «Доступ ограничен».
+
+## Администрирование (`/admin`)
+
+Доступно только ID из `ADMIN_TELEGRAM_IDS`:
+
+- `/admin` — статистика: число пользователей, активных/заблокированных,
+  правила в очереди, последние ошибки Kufar, состояние MQTT;
+- `/admin users [offset]` — список пользователей (ID, username, число правил,
+  статус блокировки);
+- `/admin block <telegram_id>` — заблокировать пользователя;
+- `/admin unblock <telegram_id>` — разблокировать пользователя.
+
+Заблокировать администратора или самого себя нельзя. Обычным пользователям
+команды `/admin` недоступны.
+
+## Удаление своих данных (`/delete_me`)
+
+Команда `/delete_me` запрашивает подтверждение кнопкой и после согласия удаляет
+правила пользователя, записи `seen_ads` и запись пользователя из SQLite.
+Резервные копии `data/`, сделанные ранее, при этом не изменяются.
+
+## Резервное копирование
+
+Все постоянные данные находятся в каталоге `./data`:
+
+- `data/kufar-bot.db` (SQLite, режим WAL; рядом могут быть `-wal` и `-shm`);
+- `data/mosquitto/` (файл паролей и persistent-данные брокера).
+
+Для корректной копии SQLite остановите бота или используйте `sqlite3 .backup`,
+затем скопируйте каталог:
+
+```bash
+docker compose stop bot
+cp -a data "backup-$(date +%F)"
+docker compose start bot
+```
+
+Файл `.env` и `data/` не коммитятся в git. Храните резервные копии в
+защищённом месте.
+
+## Предупреждение о Kufar API
+
+Бот использует **неофициальный публичный веб-API** `https://api.kufar.by` без
+авторизации. API может измениться или ограничить доступ без предупреждения.
+Не используйте бота для массового парсинга каталога, обхода капчи/антибота или
+высокочастотного опроса. Бот соблюдает умеренный темп: не чаще одного запроса
+к Kufar раз в `KUFAR_MIN_REQUEST_INTERVAL` (по умолчанию 400 мс), один
+последовательный воркер, до 2 страниц на запрос, с ретраями и backoff.
+Устанавливайте разумные интервалы правил и количество пользователей; вы
+используете сервис на свой риск и отвечаете за соблюдение правил Kufar.
+
+## Лицензия
+
+[MIT](LICENSE).
