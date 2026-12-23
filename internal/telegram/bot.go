@@ -202,7 +202,13 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 	case "start":
 		return b.sendText(m.Chat.ID, "Здравствуйте! Я помогу следить за объявлениями Kufar. Используйте /help, чтобы увидеть команды.", nil)
 	case "help":
-		return b.sendText(m.Chat.ID, "Команды:\n/help — помощь\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
+		return b.sendText(m.Chat.ID, "Команды:\n/list — мои правила\n/show <id> — показать лоты\n/status — статус\n/help — помощь\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
+	case "list":
+		return b.handleListCommand(ctx, m)
+	case "show":
+		return b.handleShowCommand(ctx, m, args)
+	case "status":
+		return b.handleStatusCommand(ctx, m)
 	case "cancel":
 		return b.sendText(m.Chat.ID, "Отменено.", nil)
 	case "delete_me":
@@ -225,6 +231,9 @@ func (b *Bot) dispatchCallback(ctx context.Context, q *tgbotapi.CallbackQuery, u
 		return b.handleDeleteMeAnswer(ctx, q, true)
 	case cbDeleteMeNo:
 		return b.handleDeleteMeAnswer(ctx, q, false)
+	}
+	if handled, err := b.handleRuleCallback(ctx, q, user); err != nil || handled {
+		return err
 	}
 	if b.callbackHandler != nil {
 		handled, err := b.callbackHandler(ctx, q, user, q.Data)
