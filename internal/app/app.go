@@ -8,7 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync/atomic"
+	"sync"
+	"time"
 
 	"kufar-bot/internal/config"
 	"kufar-bot/internal/kufar"
@@ -57,9 +58,14 @@ type App struct {
 	bot       *telegram.Bot
 	monitor   *rules.Monitor
 	logger    *slog.Logger
-
-	mqttConnected atomic.Bool
 }
+
+const (
+	// mqttReconnectInitialDelay — первая пауза перед повтором Connect в фоне.
+	mqttReconnectInitialDelay = time.Second
+	// mqttReconnectMaxDelay — максимальная пауза фонового переподключения MQTT.
+	mqttReconnectMaxDelay = 30 * time.Second
+)
 
 // New собирает приложение без сетевых вызовов. Обязательны Store, Kufar и
 // TgClient; Broker может быть nil при выключенном MQTT. Тексты ошибок не
@@ -120,9 +126,10 @@ func New(ctx context.Context, deps Dependencies, opts ...Option) (*App, error) {
 func (a *App) statusLine() string {
 	mqttStatus := "выключен"
 	if a.broker != nil {
-		mqttStatus = "не подключён"
-		if a.mqttConnected.Load() {
+		if a.broker.Connected() {
 			mqttStatus = "подключён"
+		} else {
+			mqttStatus = "не подключён"
 		}
 	}
 	monitorStatus := "Планировщик: ещё не запускался"
@@ -146,30 +153,29 @@ func (a *App) redact(text string) string {
 	return text
 }
 
-// Run подключает MQTT (если брокер задан), запускает планировщик и Telegram-бот
-// до отмены ctx или ошибки бота. При завершении останавливает монитор и
-// закрывает MQTT-брокер.
+// Run подключает MQTT в фоне (если брокер задан), запускает планировщик и
+// Telegram-бот до отмены ctx или ошибки бота. Недоступный MQTT-брокер не
+// блокирует запуск и работу Telegram/Kufar. При завершении останавливает
+// монитор и закрывает MQTT-брокер.
 func (a *App) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 
-	if a.broker != nil {
-		// Close вызывается и при успешном запуске, и при ошибке Connect.
-		defer a.broker.Close()
-		if err := a.broker.Connect(ctx); err != nil {
-			a.mqttConnected.Store(false)
-			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-				return nil
-			}
-			return fmt.Errorf("app: MQTT: %s", a.redact(err.Error()))
-		}
-		a.mqttConnected.Store(true)
-		defer a.mqttConnected.Store(false)
-	}
-
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	var brokerWG sync.WaitGroup
+	if a.broker != nil {
+		// Close вызывается при любом завершении Run, чтобы остановить и
+		// активные попытки подключения Paho.
+		defer a.broker.Close()
+		brokerWG.Add(1)
+		go func() {
+			defer brokerWG.Done()
+			a.runBroker(runCtx)
+		}()
+	}
 
 	monitorDone := make(chan error, 1)
 	go func() {
@@ -183,6 +189,7 @@ func (a *App) Run(ctx context.Context) error {
 	botErr := a.bot.Run(runCtx)
 	cancel()
 	monitorErr := <-monitorDone
+	brokerWG.Wait()
 
 	if botErr != nil && ctx.Err() == nil && !errors.Is(botErr, context.Canceled) {
 		return fmt.Errorf("app: Telegram: %s", a.redact(botErr.Error()))
@@ -191,4 +198,39 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("app: планировщик: %s", a.redact(monitorErr.Error()))
 	}
 	return nil
+}
+
+// runBroker подключает MQTT в фоне. Ошибки подключения логируются с скрытием
+// секретов и повторяются с экспоненциальной паузой до отмены ctx. При успехе
+// дальнейшим переподключением управляет Paho (AutoReconnect).
+func (a *App) runBroker(ctx context.Context) {
+	if a == nil || a.broker == nil {
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	delay := mqttReconnectInitialDelay
+	for {
+		err := a.broker.Connect(ctx)
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		a.logger.Warn("MQTT: подключение не выполнено, повтор в фоне",
+			"error", a.redact(err.Error()), "retry_in", delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay *= 2
+		if delay > mqttReconnectMaxDelay {
+			delay = mqttReconnectMaxDelay
+		}
+	}
 }

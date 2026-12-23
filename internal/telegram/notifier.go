@@ -114,11 +114,16 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 		return nil
 	}
 
+	maxCards := maxNewAdCards
+	if b.cfg.Limits.MaxNewNotificationsPerRuleCycle > 0 {
+		maxCards = b.cfg.Limits.MaxNewNotificationsPerRuleCycle
+	}
+
 	cards := ads
 	var digestAds []kufar.Ad
-	if len(cards) > maxNewAdCards {
-		digestAds = ads[maxNewAdCards:]
-		cards = ads[:maxNewAdCards]
+	if len(cards) > maxCards {
+		digestAds = ads[maxCards:]
+		cards = ads[:maxCards]
 	}
 
 	for _, ad := range cards {

@@ -1,6 +1,8 @@
 package telegram
 
 import (
+	"log/slog"
+
 	"kufar-bot/internal/model"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -36,10 +38,12 @@ func (b *Bot) authorize(from *tgbotapi.User) (model.User, accessResult, error) {
 			// В открытом режиме запись создаётся при первом действии.
 		case "closed":
 			if b.cfg.AllowedIDs == nil || !b.cfg.AllowedIDs[from.ID] {
+				slog.Info("Telegram: доступ отклонён в закрытом режиме", "user_id", from.ID)
 				return model.User{}, accessIgnored, nil
 			}
 		default:
 			// Неизвестный режим трактуем закрыто, чтобы не открыть доступ случайно.
+			slog.Warn("Telegram: неизвестный режим доступа, доступ отклонён", "user_id", from.ID, "access_mode", b.cfg.AccessMode)
 			return model.User{}, accessIgnored, nil
 		}
 	}

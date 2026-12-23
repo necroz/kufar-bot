@@ -596,6 +596,16 @@ func (s *Store) RecordPollFailure(id int64, now time.Time, errMsg string) (int, 
 	return failures, nil
 }
 
+// RecordRuleError сохраняет последнюю ошибку правила (например, ошибку
+// доставки уведомления), не меняя last_poll_at и consecutive_failures, чтобы
+// не искажать backoff и предупреждения о сбоях опроса Kufar.
+func (s *Store) RecordRuleError(id int64, errMsg string, now time.Time) error {
+	_, err := s.db.Exec(`
+		UPDATE rules SET last_error = ?, updated_at = ?
+		WHERE id = ?`, errMsg, formatTime(now), id)
+	return err
+}
+
 // SeenIDs возвращает множество уже показанных ad_id для правила.
 func (s *Store) SeenIDs(ruleID int64) (map[int64]bool, error) {
 	rows, err := s.db.Query(`SELECT ad_id FROM seen_ads WHERE rule_id = ?`, ruleID)

@@ -238,6 +238,40 @@ func TestNotifyCardEscapesHTMLAndFitsCaption(t *testing.T) {
 	}
 }
 
+func TestNotifyNewAdsUsesConfiguredCardLimit(t *testing.T) {
+	clock := newFakeNotifierClock(time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC))
+	owner := int64(100)
+	cfg := config.Config{Limits: config.Limits{MaxNewNotificationsPerRuleCycle: 2}}
+	bot, st, tg := newNotifierTestEnv(t, cfg,
+		WithBotClock(clock.Now),
+		WithBotSleep(clock.Sleep),
+	)
+	if _, err := st.EnsureUser(owner, "owner", clock.Now()); err != nil {
+		t.Fatalf("EnsureUser: %v", err)
+	}
+	rule := model.Rule{ID: 42, OwnerID: owner, Name: "Правило"}
+	ads := make([]kufar.Ad, 0, 4)
+	for i := int64(1); i <= 4; i++ {
+		ads = append(ads, notifierAd(i, "Лот "+string(rune('0'+i))))
+	}
+	if err := bot.NotifyNewAds(context.Background(), owner, rule, ads); err != nil {
+		t.Fatalf("NotifyNewAds: %v", err)
+	}
+	if photos := tg.photoList(); len(photos) != 2 {
+		t.Fatalf("SendPhoto вызван %d раз, ожидалось 2 по лимиту карточек", len(photos))
+	}
+	msgs := tg.messageList()
+	if len(msgs) != 1 {
+		t.Fatalf("SendMessage вызван %d раз, ожидался 1 дайджест", len(msgs))
+	}
+	if !strings.Contains(msgs[0].text, "Ещё 2") || !strings.Contains(msgs[0].text, "/show 42") {
+		t.Fatalf("дайджест не соответствует лимиту 2: %q", msgs[0].text)
+	}
+	if !strings.Contains(msgs[0].text, "Лот 3") || !strings.Contains(msgs[0].text, "Лот 4") {
+		t.Fatalf("дайджест не содержит лоты сверх лимита: %q", msgs[0].text)
+	}
+}
+
 func TestNotifyDigestMoreThanFiveAds(t *testing.T) {
 	t.Run("five_cards_and_digest", func(t *testing.T) {
 		clock := newFakeNotifierClock(time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC))

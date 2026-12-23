@@ -495,13 +495,20 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		return
 	}
 
+	// Старые/уже виденные лоты помечаем сразу; новые — только после успешной
+	// доставки уведомления, иначе при сбое Telegram они остаются новыми и
+	// повторяются в следующем цикле.
 	seenAds := make([]model.SeenAd, 0, len(matched))
 	newAds := make([]kufar.Ad, 0)
+	newSeenAds := make([]model.SeenAd, 0)
 	for _, ad := range matched {
-		seenAds = append(seenAds, model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime})
+		entry := model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime}
 		if !seenIDs[ad.ID] && !ad.ListTime.Before(rule.BaselineAt) {
 			newAds = append(newAds, ad)
+			newSeenAds = append(newSeenAds, entry)
+			continue
 		}
+		seenAds = append(seenAds, entry)
 	}
 
 	if err := m.st.MarkSeen(rule.ID, seenAds, now); err != nil {
@@ -510,12 +517,23 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		return
 	}
 
-	if len(newAds) > 0 && m.n != nil {
-		if err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, newAds); err != nil {
-			text := monitorErrorText(err, []model.Rule{rule})
-			m.setLastErrorText(text)
-			slog.Error("не удалось отправить уведомление о новых лотах",
-				"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", text)
+	postErrorText := ""
+	if len(newAds) > 0 {
+		if m.n != nil {
+			if err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, newAds); err != nil {
+				postErrorText = monitorErrorText(err, []model.Rule{rule})
+				m.setLastErrorText(postErrorText)
+				slog.Error("не удалось отправить уведомление о новых лотах",
+					"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", postErrorText)
+			} else if err := m.st.MarkSeen(rule.ID, newSeenAds, now); err != nil {
+				postErrorText = monitorErrorText(err, []model.Rule{rule})
+				m.setLastErrorText(postErrorText)
+				slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
+			}
+		} else if err := m.st.MarkSeen(rule.ID, newSeenAds, now); err != nil {
+			postErrorText = monitorErrorText(err, []model.Rule{rule})
+			m.setLastErrorText(postErrorText)
+			slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
 		}
 	}
 
@@ -537,6 +555,14 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		slog.Error("не удалось записать успешный опрос", "rule_id", rule.ID, "error", err)
 	} else if rule.ConsecutiveFailures > 0 {
 		m.notifyOwnerProblem(ctx, rule.OwnerID, ownerPollRecoveredText)
+	}
+	// Ошибку доставки уведомления фиксируем в last_error после успешного
+	// опроса, чтобы она была видна в /status, но не сбрасывалась
+	// RecordPollSuccess и не меняла backoff/предупреждения по ошибкам Kufar.
+	if postErrorText != "" {
+		if err := m.st.RecordRuleError(rule.ID, postErrorText, now); err != nil {
+			slog.Error("не удалось записать ошибку уведомления", "rule_id", rule.ID, "error", err)
+		}
 	}
 }
 

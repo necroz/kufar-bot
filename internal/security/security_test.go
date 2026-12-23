@@ -233,6 +233,8 @@ func (b *fakeBroker) Publish(topic string, retained bool, payload []byte) error 
 	return nil
 }
 
+func (b *fakeBroker) Connected() bool { return true }
+
 func (b *fakeBroker) Close() {}
 
 func (b *fakeBroker) all() []brokerMessage {

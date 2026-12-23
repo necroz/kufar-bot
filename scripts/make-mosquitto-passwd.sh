@@ -2,6 +2,7 @@
 # Создаёт или обновляет файл паролей Mosquitto (data/mosquitto/passwd)
 # из MQTT_USERNAME и MQTT_PASSWORD в .env. Пароль не выводится в лог.
 set -euo pipefail
+umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${ROOT_DIR}/.env"
@@ -44,15 +45,17 @@ if [[ -z "$PASSWORD" ]]; then
 fi
 
 mkdir -p "$PASSWD_DIR"
-umask 077
 
 # Пароль передаётся через окружение контейнера, а не через аргументы командной
-# строки хоста, и не печатается.
-docker run --rm \
+# строки хоста, и не печатается. Контейнер запускается от root только внутри
+# этого одноразового запуска, чтобы выставить владельца passwd-файла и каталога
+# UID/GID 1883 (пользователь mosquitto в образе eclipse-mosquitto:2) и права
+# 0600/0750: файл не должен быть доступен другим пользователям хоста.
+docker run --rm --user 0:0 \
   -e MQTT_USERNAME="$USERNAME" \
   -e MQTT_PASSWORD="$PASSWORD" \
   -v "${PASSWD_DIR}:/mosquitto/data" \
   --entrypoint sh "$IMAGE" -c \
-  'mosquitto_passwd -b -c /mosquitto/data/passwd "$MQTT_USERNAME" "$MQTT_PASSWORD" && chmod 644 /mosquitto/data/passwd'
+  'umask 077 && chown 1883:1883 /mosquitto/data && chmod 750 /mosquitto/data && mosquitto_passwd -b -c /mosquitto/data/passwd "$MQTT_USERNAME" "$MQTT_PASSWORD" && chown 1883:1883 /mosquitto/data/passwd && chmod 600 /mosquitto/data/passwd'
 
-echo "Файл паролей Mosquitto обновлён: ${PASSWD_FILE} (пользователь: ${USERNAME})"
+echo "Файл паролей Mosquitto обновлён: ${PASSWD_FILE} (пользователь: ${USERNAME}, права: 0600, владелец 1883:1883)"

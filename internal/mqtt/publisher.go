@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	paho "github.com/eclipse/paho.mqtt.golang"
@@ -34,6 +34,7 @@ const (
 type Broker interface {
 	Connect(ctx context.Context) error
 	Publish(topic string, retained bool, payload []byte) error
+	Connected() bool
 	Close()
 }
 
@@ -55,8 +56,7 @@ func PahoClientOptions(cfg config.MQTTConfig, clientID string) *paho.ClientOptio
 type PahoBroker struct {
 	cfg       config.MQTTConfig
 	client    paho.Client
-	mu        sync.RWMutex
-	connected bool
+	connected atomic.Bool
 }
 
 // NewPahoBroker создаёт брокер Paho. При подключении (OnConnect) публикует
@@ -65,27 +65,24 @@ func NewPahoBroker(cfg config.MQTTConfig, clientID string) *PahoBroker {
 	opts := PahoClientOptions(cfg, clientID)
 	b := &PahoBroker{cfg: cfg}
 	opts.OnConnect = func(client paho.Client) {
-		b.setConnected(true)
+		b.connected.Store(true)
 		b.publishStatus(client, statusOnline)
 	}
 	opts.OnConnectionLost = func(_ paho.Client, err error) {
-		b.setConnected(false)
+		b.connected.Store(false)
 		slog.Warn("MQTT: соединение потеряно", "error", b.redact(err))
 	}
 	b.client = paho.NewClient(opts)
 	return b
 }
 
-func (b *PahoBroker) setConnected(connected bool) {
-	b.mu.Lock()
-	b.connected = connected
-	b.mu.Unlock()
-}
-
-func (b *PahoBroker) isConnected() bool {
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-	return b.connected
+// Connected сообщает текущее состояние соединения с брокером. Значение
+// обновляется в OnConnect/OnConnectionLost и читается из /status.
+func (b *PahoBroker) Connected() bool {
+	if b == nil {
+		return false
+	}
+	return b.connected.Load()
 }
 
 // redact скрывает пароль из текста ошибки перед логированием.
@@ -143,7 +140,7 @@ func (b *PahoBroker) Publish(topic string, retained bool, payload []byte) error 
 	if b == nil || b.client == nil {
 		return nil
 	}
-	if !b.isConnected() || !b.client.IsConnectionOpen() {
+	if !b.Connected() || !b.client.IsConnectionOpen() {
 		return nil
 	}
 	token := b.client.Publish(topic, 0, retained, payload)
@@ -156,13 +153,14 @@ func (b *PahoBroker) Publish(topic string, retained bool, payload []byte) error 
 	return nil
 }
 
-// Close отключает клиент Paho и сбрасывает признак подключения.
+// Close отключает клиент Paho и сбрасывает признак подключения. Disconnect
+// вызывается и во время попытки подключения, чтобы остановить фоновый retry.
 func (b *PahoBroker) Close() {
 	if b == nil {
 		return
 	}
-	b.setConnected(false)
-	if b.client != nil && b.client.IsConnected() {
+	b.connected.Store(false)
+	if b.client != nil {
 		b.client.Disconnect(disconnectQuiesceMillis)
 	}
 }

@@ -287,6 +287,35 @@ func TestAuthorizeClosedAndOpenAndBlocked(t *testing.T) {
 	})
 }
 
+func TestClosedModeUnauthorizedAccessLoggedWithoutContent(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	cfg := config.Config{
+		AdminIDs:   map[int64]bool{99: true},
+		AccessMode: "closed",
+		AllowedIDs: map[int64]bool{10: true},
+	}
+	env := newTestEnv(t, cfg, WithBotClock(func() time.Time { return now }))
+
+	oldLogger := slog.Default()
+	buf := &lockedBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(oldLogger) })
+
+	const messageText = "секретный текст сообщения"
+	env.handle(t, privateMessageUpdate(5, "stranger_name", messageText))
+
+	logText := buf.String()
+	if !strings.Contains(logText, "user_id=5") || !strings.Contains(logText, "закрытом режиме") {
+		t.Fatalf("отказ в закрытом режиме не залогирован с user_id: %q", logText)
+	}
+	if strings.Contains(logText, messageText) || strings.Contains(logText, "stranger_name") {
+		t.Fatalf("лог содержит текст/имя пользователя: %q", logText)
+	}
+	if got := len(env.tg.sentMessages()); got != 0 {
+		t.Fatalf("закрытый режим ответил постороннему: %d сообщений", got)
+	}
+}
+
 func TestNonAdminCannotUseAdminCommands(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	cfg := config.Config{

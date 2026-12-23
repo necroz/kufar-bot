@@ -23,12 +23,28 @@ type recordedMessage struct {
 
 // fakeBroker детерминированно запоминает публикации без реальной сети.
 type fakeBroker struct {
-	mu       sync.Mutex
-	messages []recordedMessage
-	err      error
+	mu        sync.Mutex
+	messages  []recordedMessage
+	err       error
+	connected bool
 }
 
-func (b *fakeBroker) Connect(ctx context.Context) error { return b.err }
+func (b *fakeBroker) Connect(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		b.connected = false
+		return b.err
+	}
+	b.connected = true
+	return nil
+}
+
+func (b *fakeBroker) Connected() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.connected
+}
 
 func (b *fakeBroker) Publish(topic string, retained bool, payload []byte) error {
 	b.mu.Lock()
@@ -44,7 +60,11 @@ func (b *fakeBroker) Publish(topic string, retained bool, payload []byte) error 
 	return nil
 }
 
-func (b *fakeBroker) Close() {}
+func (b *fakeBroker) Close() {
+	b.mu.Lock()
+	b.connected = false
+	b.mu.Unlock()
+}
 
 func (b *fakeBroker) all() []recordedMessage {
 	b.mu.Lock()
@@ -371,8 +391,30 @@ func TestPublisherSwallowsBrokerErrors(t *testing.T) {
 
 func TestPahoBrokerDisconnectedPublishIsNoop(t *testing.T) {
 	broker := NewPahoBroker(ownerConfig(42), "kufar-bot-disconnected")
+	if broker.Connected() {
+		t.Fatal("новый PahoBroker не должен считаться подключённым")
+	}
 	if err := broker.Publish("kufar-bot/rules/7/state", true, []byte(`{}`)); err != nil {
 		t.Fatalf("Publish без подключения не должен возвращать ошибку: %v", err)
 	}
 	broker.Close()
+	if broker.Connected() {
+		t.Fatal("PahoBroker после Close не должен считаться подключённым")
+	}
+}
+
+func TestPahoBrokerConnectedTracksState(t *testing.T) {
+	broker := NewPahoBroker(ownerConfig(42), "kufar-bot-state")
+	t.Cleanup(broker.Close)
+	if broker.Connected() {
+		t.Fatal("начальное состояние должно быть disconnected")
+	}
+	broker.connected.Store(true)
+	if !broker.Connected() {
+		t.Fatal("Connected() должен вернуть true после OnConnect")
+	}
+	broker.connected.Store(false)
+	if broker.Connected() {
+		t.Fatal("Connected() должен вернуть false после OnConnectionLost")
+	}
 }

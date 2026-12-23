@@ -318,8 +318,17 @@ func isPrivateChat(chat *tgbotapi.Chat) bool {
 }
 
 func (b *Bot) sendText(chatID int64, text string, markup *tgbotapi.InlineKeyboardMarkup) error {
-	_, err := b.tg.SendMessage(chatID, text, markup)
-	return err
+	parts := splitHTMLMessage(text, telegramMaxMessageRunes)
+	for i, part := range parts {
+		var partMarkup *tgbotapi.InlineKeyboardMarkup
+		if i == len(parts)-1 {
+			partMarkup = markup
+		}
+		if _, err := b.tg.SendMessage(chatID, part, partMarkup); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // parseCommand разбирает текст команды без зависимости от entities Telegram:

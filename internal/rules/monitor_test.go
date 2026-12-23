@@ -141,6 +141,12 @@ func (n *monitorFakeNotifier) NotifyNewAds(ctx context.Context, ownerID int64, r
 	return n.err
 }
 
+func (n *monitorFakeNotifier) SetErr(err error) {
+	n.mu.Lock()
+	n.err = err
+	n.mu.Unlock()
+}
+
 func (n *monitorFakeNotifier) NotifyOwnerProblem(ctx context.Context, ownerID int64, text string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -947,8 +953,8 @@ func TestMonitorNotificationErrorDoesNotAbortCycle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SeenIDs: %v", err)
 		}
-		if !seen[1] {
-			t.Fatalf("seen правила %d не обновлён после ошибки уведомления", r.ID)
+		if len(seen) != 0 {
+			t.Fatalf("seen правила %d = %v, новые лоты не должны помечаться при ошибке уведомления", r.ID, seen)
 		}
 		stored, ok, err := st.GetRule(r.ID)
 		if err != nil || !ok {
@@ -957,6 +963,93 @@ func TestMonitorNotificationErrorDoesNotAbortCycle(t *testing.T) {
 		if stored.LastPollAt == nil || !stored.LastPollAt.Equal(now) {
 			t.Fatalf("LastPollAt правила %d = %v, ожидалось %v", r.ID, stored.LastPollAt, now)
 		}
+		if !strings.Contains(stored.LastError, "временная ошибка") {
+			t.Fatalf("LastError правила %d = %q, ожидалась ошибка уведомления", r.ID, stored.LastError)
+		}
+		if stored.ConsecutiveFailures != 0 {
+			t.Fatalf("ConsecutiveFailures правила %d = %d, ошибка уведомления не должна менять backoff", r.ID, stored.ConsecutiveFailures)
+		}
+	}
+}
+
+func TestMonitorNotificationFailureRetriesNewAdsThenMarksSeen(t *testing.T) {
+	st := monitorTestStore(t)
+	base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	monitorTestUser(t, st, 1, base)
+	rule := monitorInsertRule(t, st, model.Rule{
+		OwnerID:    1,
+		Name:       "A",
+		Queries:    []string{"iphone"},
+		BaselineAt: base,
+	})
+
+	searcher := &monitorFakeSearcher{fn: func(req kufar.SearchRequest) (kufar.SearchResponse, error) {
+		return kufar.SearchResponse{Ads: []kufar.Ad{
+			monitorAd(1, "iPhone новый", 20000, base.Add(time.Minute)),
+		}}, nil
+	}}
+	notifier := &monitorFakeNotifier{err: errors.New("telegram: сбой доставки")}
+	mon := NewMonitor(st, searcher, notifier, nil, monitorTestLimits())
+
+	first := base.Add(10 * time.Minute)
+	if err := mon.RunOnce(context.Background(), first); err != nil {
+		t.Fatalf("RunOnce #1: %v", err)
+	}
+	calls := notifier.NewCalls()
+	if len(calls) != 1 || len(calls[0].ads) != 1 || calls[0].ads[0].ID != 1 {
+		t.Fatalf("первая попытка уведомления = %+v, ожидался лот 1", calls)
+	}
+	seen, err := st.SeenIDs(rule.ID)
+	if err != nil {
+		t.Fatalf("SeenIDs после сбоя: %v", err)
+	}
+	if seen[1] {
+		t.Fatal("лот не должен помечаться seen после ошибки уведомления")
+	}
+	stored, ok, err := st.GetRule(rule.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetRule после сбоя: ok=%v err=%v", ok, err)
+	}
+	if !strings.Contains(stored.LastError, "сбой доставки") {
+		t.Fatalf("LastError = %q, ожидалась видимая ошибка доставки", stored.LastError)
+	}
+
+	// Следующий цикл после интервала: тот же лот снова новый и доставляется.
+	notifier.SetErr(nil)
+	second := first.Add(2 * time.Minute)
+	if err := mon.RunOnce(context.Background(), second); err != nil {
+		t.Fatalf("RunOnce #2: %v", err)
+	}
+	calls = notifier.NewCalls()
+	if len(calls) != 2 || len(calls[1].ads) != 1 || calls[1].ads[0].ID != 1 {
+		t.Fatalf("повторная доставка = %+v, ожидался тот же лот 1", calls)
+	}
+	seen, err = st.SeenIDs(rule.ID)
+	if err != nil {
+		t.Fatalf("SeenIDs после успеха: %v", err)
+	}
+	if !seen[1] {
+		t.Fatal("лот должен быть помечен seen после успешного уведомления")
+	}
+	stored, ok, err = st.GetRule(rule.ID)
+	if err != nil || !ok {
+		t.Fatalf("GetRule после успеха: ok=%v err=%v", ok, err)
+	}
+	if stored.LastError != "" {
+		t.Fatalf("LastError после успешной доставки = %q, ожидалась пустая строка", stored.LastError)
+	}
+
+	// Третий цикл: дублей нет, seen остаётся.
+	third := second.Add(2 * time.Minute)
+	if err := mon.RunOnce(context.Background(), third); err != nil {
+		t.Fatalf("RunOnce #3: %v", err)
+	}
+	if calls := notifier.NewCalls(); len(calls) != 2 {
+		t.Fatalf("третий цикл повторно уведомил: %+v", calls)
+	}
+	seen, err = st.SeenIDs(rule.ID)
+	if err != nil || !seen[1] {
+		t.Fatalf("seen после третьего цикла = %v err=%v", seen, err)
 	}
 }
 
