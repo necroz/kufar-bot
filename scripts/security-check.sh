@@ -11,11 +11,11 @@ if git ls-files | grep -qE '(^|/)\.env$|(^|/)data/'; then
 fi
 
 # 2. Поиск настоящих секретов: токен Telegram, литеральный пароль MQTT,
-#    администраторы с числовыми ID. Документация, примеры, README и сам
-#    скрипт исключены, чтобы не срабатывать на тексты шаблонов.
-secret_pattern="TELEGRAM_BOT_TOKEN=[0-9]+:|MQTT_PASSWORD=[\"']?[^\$\"'.[:space:]]|ADMIN_TELEGRAM_IDS=.*[0-9]"
-if git grep -nE "$secret_pattern" -- \
-  ':!*.example' ':!README.md' ':!docs/' ':!scripts/security-check.sh'; then
+#    числовой список администраторов. Пример окружения и README исключены как
+#    шаблоны; документация проверяется наравне с кодом. Сам скрипт исключён,
+#    потому что содержит текст регулярного выражения.
+secret_pattern="TELEGRAM_BOT_TOKEN=[0-9]+:|MQTT_PASSWORD=[\"']?[^\$\"'.[:space:]]|ADMIN_TELEGRAM_IDS=[\"']?[0-9]"
+if git grep -nE "$secret_pattern" -- ':!*.example' ':!README.md' ':!scripts/security-check.sh'; then
   echo "security-check: найдены похожие на секреты значения" >&2
   exit 1
 fi

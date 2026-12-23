@@ -21,7 +21,7 @@ import (
 var errRuleSearchFailed = errors.New("telegram: не удалось выполнить поиск по правилу")
 
 // handleStartCommand снимает паузу уведомлений у вызывающего пользователя:
-// после 403 его правила снова начинают опрашиваться до нового /start.
+// после 403 пауза действует до нового /start, который возобновляет опрос правил.
 func (b *Bot) handleStartCommand(m *tgbotapi.Message) error {
 	if b == nil || m == nil || m.From == nil || m.Chat == nil {
 		return nil
@@ -110,6 +110,12 @@ func (b *Bot) showRule(ctx context.Context, ownerID, ruleID int64) (model.Rule, 
 	return rule, ads, nil
 }
 
+// canSeeStatus сообщает, можно ли показывать строку статуса MQTT/планировщика:
+// только владельцу инстанса из MQTT_OWNER_TELEGRAM_ID, если он задан.
+func (b *Bot) canSeeStatus(fromID int64) bool {
+	return b != nil && b.statusSource != nil && b.cfg.MQTT.OwnerTelegramID != 0 && fromID == b.cfg.MQTT.OwnerTelegramID
+}
+
 // handleStatusCommand показывает состояние бота и ошибки только собственных
 // правил вызывающего пользователя.
 func (b *Bot) handleStatusCommand(ctx context.Context, m *tgbotapi.Message) error {
@@ -126,7 +132,7 @@ func (b *Bot) handleStatusCommand(ctx context.Context, m *tgbotapi.Message) erro
 	var sb strings.Builder
 	sb.WriteString("<b>Состояние бота</b>")
 	// Статус MQTT/планировщика видит только владелец инстанса.
-	if b.statusSource != nil && b.cfg.MQTT.OwnerTelegramID != 0 && m.From.ID == b.cfg.MQTT.OwnerTelegramID {
+	if b.canSeeStatus(m.From.ID) {
 		if status := strings.TrimSpace(b.statusSource()); status != "" {
 			sb.WriteString("\n")
 			sb.WriteString(html.EscapeString(status))

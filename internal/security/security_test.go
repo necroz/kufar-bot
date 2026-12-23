@@ -1124,7 +1124,9 @@ func TestSecurityStatusOnlyMqttOwner(t *testing.T) {
 			otherID = int64(20)
 			adminID = int64(900)
 		)
-		env := newSecurityEnv(t, securityConfig(ownerID),
+		cfg := securityConfig(ownerID)
+		cfg.AdminIDs = map[int64]bool{ownerID: true, adminID: true}
+		env := newSecurityEnv(t, cfg,
 			telegram.WithStatusSource(func() string { return statusText }))
 		env.mustUser(ownerID, "owner")
 		env.mustUser(otherID, "other")
@@ -1151,12 +1153,30 @@ func TestSecurityStatusOnlyMqttOwner(t *testing.T) {
 				}
 			}
 		}
+
+		// /admin показывает статус только админу-владельцу MQTT.
+		ownerAdminResp := env.send(ownerID, "owner", "/admin")
+		if !strings.Contains(ownerAdminResp, "Пользователей") ||
+			!strings.Contains(ownerAdminResp, "MQTT: подключён") ||
+			!strings.Contains(ownerAdminResp, "Планировщик: тестовый статус") {
+			t.Fatalf("/admin владельца MQTT без статистики/статуса: %q", ownerAdminResp)
+		}
+		adminResp := env.send(adminID, "admin", "/admin")
+		if !strings.Contains(adminResp, "Пользователей") {
+			t.Fatalf("/admin не-владельца не выполнился: %q", adminResp)
+		}
+		for _, leaked := range []string{"MQTT", "Планировщик", "тестовый статус"} {
+			if strings.Contains(adminResp, leaked) {
+				t.Fatalf("/admin не-владельца раскрыл статус MQTT/планировщика (%q): %q", leaked, adminResp)
+			}
+		}
 	})
 
 	t.Run("zero_owner_hides_status_from_everyone", func(t *testing.T) {
 		env := newSecurityEnv(t, securityConfig(0),
 			telegram.WithStatusSource(func() string { return statusText }))
 		env.mustUser(10, "user")
+		env.mustUser(900, "admin")
 		resp := env.send(10, "user", "/status")
 		if !strings.Contains(resp, "Состояние бота") {
 			t.Fatalf("/status не выполнился: %q", resp)
@@ -1164,6 +1184,15 @@ func TestSecurityStatusOnlyMqttOwner(t *testing.T) {
 		for _, leaked := range []string{"MQTT", "Планировщик", "тестовый статус"} {
 			if strings.Contains(resp, leaked) {
 				t.Fatalf("/status при OwnerTelegramID=0 раскрыл %q: %q", leaked, resp)
+			}
+		}
+		adminResp := env.send(900, "admin", "/admin")
+		if !strings.Contains(adminResp, "Пользователей") {
+			t.Fatalf("/admin при OwnerTelegramID=0 не выполнился: %q", adminResp)
+		}
+		for _, leaked := range []string{"MQTT", "Планировщик", "тестовый статус"} {
+			if strings.Contains(adminResp, leaked) {
+				t.Fatalf("/admin при OwnerTelegramID=0 раскрыл %q: %q", leaked, adminResp)
 			}
 		}
 	})

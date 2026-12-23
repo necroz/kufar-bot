@@ -23,7 +23,7 @@ func (b *Bot) handleAdminCommand(ctx context.Context, m *tgbotapi.Message, args 
 	}
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
-		return b.handleAdminStats(m.Chat.ID)
+		return b.handleAdminStats(m.Chat.ID, m.From.ID)
 	}
 	switch strings.ToLower(fields[0]) {
 	case "users":
@@ -37,7 +37,7 @@ func (b *Bot) handleAdminCommand(ctx context.Context, m *tgbotapi.Message, args 
 	}
 }
 
-func (b *Bot) handleAdminStats(chatID int64) error {
+func (b *Bot) handleAdminStats(chatID, fromID int64) error {
 	total, blocked, err := b.store.CountUsers()
 	if err != nil {
 		return err
@@ -75,7 +75,7 @@ func (b *Bot) handleAdminStats(chatID int64) error {
 			sb.WriteString(html.EscapeString(msg))
 		}
 	}
-	if b.statusSource != nil {
+	if b.canSeeStatus(fromID) {
 		if status := strings.TrimSpace(b.statusSource()); status != "" {
 			sb.WriteString("\n")
 			sb.WriteString(html.EscapeString(status))

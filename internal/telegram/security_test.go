@@ -328,6 +328,7 @@ func TestAdminBlockUnblockAndCannotBlockAdmin(t *testing.T) {
 		AdminIDs:   map[int64]bool{1: true, 2: true},
 		AccessMode: "closed",
 		AllowedIDs: map[int64]bool{7: true, 8: true},
+		MQTT:       config.MQTTConfig{OwnerTelegramID: 1},
 	}
 	env := newTestEnv(t, cfg, WithStatusSource(func() string { return "MQTT: online; Monitor: ok" }), WithBotClock(func() time.Time { return now }))
 
