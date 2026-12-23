@@ -4,4 +4,4 @@
 !.env.example
 data/
 *.db
-kufar-bot
+/kufar-bot
