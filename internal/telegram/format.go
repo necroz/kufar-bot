@@ -52,6 +52,20 @@ func formatPrice(kopecks int64) string {
 	return fmt.Sprintf("%d.%02d BYN", byn, rest)
 }
 
+// formatIntervalDuration показывает интервал проверки в понятных единицах.
+func formatIntervalDuration(seconds int) string {
+	if seconds <= 0 {
+		return "—"
+	}
+	if seconds%3600 == 0 {
+		return fmt.Sprintf("%d ч", seconds/3600)
+	}
+	if seconds%60 == 0 {
+		return fmt.Sprintf("%d мин", seconds/60)
+	}
+	return fmt.Sprintf("%d сек", seconds)
+}
+
 // ruleDisplayName возвращает неэкранированное отображаемое имя правила.
 func ruleDisplayName(r model.Rule) string {
 	name := strings.TrimSpace(r.Name)
@@ -102,7 +116,7 @@ func formatRuleCard(r model.Rule) string {
 	}
 	sb.WriteString("\nГеография: ")
 	sb.WriteString(html.EscapeString(formatRuleGeography(r)))
-	fmt.Fprintf(&sb, "\nИнтервал: %d сек", r.IntervalSeconds)
+	fmt.Fprintf(&sb, "\nИнтервал: %s", formatIntervalDuration(r.IntervalSeconds))
 	if r.LastPollAt != nil {
 		sb.WriteString("\nПоследняя проверка: ")
 		sb.WriteString(formatTime(*r.LastPollAt))

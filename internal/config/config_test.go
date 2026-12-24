@@ -20,7 +20,8 @@ func TestLoadValidOpen(t *testing.T) {
 	if cfg.AccessMode != "open" || !cfg.AdminIDs[42] {
 		t.Fatal("bad access")
 	}
-	if cfg.Limits.MaxRulesPerUser != 3 || cfg.Limits.DefaultIntervalSeconds != 120 ||
+	if cfg.Limits.MaxRulesPerUser != 3 || cfg.Limits.DefaultIntervalSeconds != 3600 ||
+		cfg.Limits.MinIntervalSeconds != 1800 ||
 		cfg.Limits.KufarMinRequestInterval != 400*time.Millisecond {
 		t.Fatal("bad defaults")
 	}
@@ -92,8 +93,8 @@ func TestLoadDefaultsClosed(t *testing.T) {
 		t.Fatalf("LOG_LEVEL по умолчанию = %q, ожидалось info", cfg.LogLevel)
 	}
 	limits := cfg.Limits
-	if limits.MinIntervalSeconds != 60 || limits.MaxQueriesPerRule != 3 ||
-		limits.MaxKeywordsPerList != 20 || limits.MaxKeywordLength != 50 ||
+	if limits.DefaultIntervalSeconds != 3600 || limits.MinIntervalSeconds != 1800 ||
+		limits.MaxQueriesPerRule != 3 || limits.MaxKeywordsPerList != 20 || limits.MaxKeywordLength != 50 ||
 		limits.MaxQueryLength != 100 || limits.MaxNameLength != 64 ||
 		limits.MaxPagesPerQuery != 2 || limits.MaxNewNotificationsPerRuleCycle != 5 {
 		t.Fatalf("неверные лимиты по умолчанию: %+v", limits)
@@ -147,6 +148,17 @@ func TestLoadRejectsBadValuesWithoutSecrets(t *testing.T) {
 			"TELEGRAM_BOT_TOKEN":         "123:abc",
 			"ADMIN_TELEGRAM_IDS":         "42",
 			"KUFAR_MIN_REQUEST_INTERVAL": "0ms",
+		},
+		"слишком частый минимум": {
+			"TELEGRAM_BOT_TOKEN":        "123:abc",
+			"ADMIN_TELEGRAM_IDS":        "42",
+			"MIN_RULE_INTERVAL_SECONDS": "60",
+		},
+		"дефолт меньше минимума": {
+			"TELEGRAM_BOT_TOKEN":            "123:abc",
+			"ADMIN_TELEGRAM_IDS":            "42",
+			"MIN_RULE_INTERVAL_SECONDS":     "1800",
+			"DEFAULT_RULE_INTERVAL_SECONDS": "120",
 		},
 	}
 	for name, env := range cases {

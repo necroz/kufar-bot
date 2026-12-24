@@ -30,7 +30,7 @@ const (
 	cbEditPrefix = "edit:"
 )
 
-const maxRuleIntervalSeconds = 3600
+const maxRuleIntervalSeconds = 6 * 60 * 60
 
 // dialogMode различает сценарий создания и сценарий правки правила.
 type dialogMode int
@@ -85,10 +85,10 @@ func (b *Bot) limits() config.Limits {
 		l.MaxRulesPerUser = 3
 	}
 	if l.DefaultIntervalSeconds <= 0 {
-		l.DefaultIntervalSeconds = 120
+		l.DefaultIntervalSeconds = 3600
 	}
 	if l.MinIntervalSeconds <= 0 {
-		l.MinIntervalSeconds = 60
+		l.MinIntervalSeconds = 1800
 	}
 	if l.MaxQueriesPerRule <= 0 {
 		l.MaxQueriesPerRule = 3
@@ -247,12 +247,26 @@ func (b *Bot) handleAddCommand(ctx context.Context, m *tgbotapi.Message, args st
 	if trimmed != "" {
 		return b.importSearchURL(ctx, m.Chat.ID, ownerID, trimmed)
 	}
+	return b.startAddDialog(m.Chat.ID, ownerID)
+}
+
+// startAddDialog начинает диалог добавления правила и отправляет шаг 1.
+func (b *Bot) startAddDialog(chatID, ownerID int64) error {
+	if b == nil || b.svc == nil {
+		return errors.New("telegram: сервис правил не настроен")
+	}
+	b.clearDialog(ownerID)
 	b.setDialog(ownerID, &dialogState{
 		mode:  dialogModeAdd,
 		step:  stepQueries,
 		draft: model.Rule{OwnerID: ownerID},
 	})
-	return b.sendText(m.Chat.ID, "Шаг 1/6. Введите поисковые фразы Kufar (несколько через «;»).", nil)
+	return b.sendText(chatID,
+		"<b>Шаг 1/6 — Что искать на Kufar?</b>\n\n"+
+			"Введите базовую поисковую фразу (или несколько через «;»). Kufar ищет по названию и описанию.\n"+
+			"Пример: <code>Keenetic</code>\n\n"+
+			"На следующем шаге можно уточнить модели/слова, которые должны встретиться в объявлении.",
+		nil)
 }
 
 // importSearchURL разбирает ссылку поиска Kufar без сетевых запросов и
@@ -1031,7 +1045,7 @@ func (b *Bot) handleDlgInt(ctx context.Context, q *tgbotapi.CallbackQuery, owner
 	}
 	lim := b.limits()
 	if seconds < lim.MinIntervalSeconds || seconds > maxRuleIntervalSeconds {
-		msg := fmt.Sprintf("Интервал должен быть от %d до %d секунд.", lim.MinIntervalSeconds, maxRuleIntervalSeconds)
+		msg := fmt.Sprintf("Интервал должен быть от %s до %s.", formatIntervalDuration(lim.MinIntervalSeconds), formatIntervalDuration(maxRuleIntervalSeconds))
 		if err := b.tg.AnswerCallback(q.ID, msg); err != nil {
 			return err
 		}
@@ -1211,7 +1225,8 @@ func (b *Bot) startEditField(ctx context.Context, q *tgbotapi.CallbackQuery, cha
 			return err
 		}
 		return b.sendText(chatID,
-			fmt.Sprintf("Выберите интервал опроса или введите свой в секундах (от %d до %d):", lim.MinIntervalSeconds, maxRuleIntervalSeconds),
+			fmt.Sprintf("<b>Интервал фоновой проверки</b>\n\nМинимум %s, максимум %s. Выберите кнопкой или введите свой: <code>30м</code>, <code>1ч</code>, <code>6ч</code>.",
+				formatIntervalDuration(lim.MinIntervalSeconds), formatIntervalDuration(maxRuleIntervalSeconds)),
 			intervalKeyboard(lim))
 	case "cond", "condition":
 		if value != "" {
@@ -1580,39 +1595,46 @@ func allDigits(s string) bool {
 	return true
 }
 
-// parseIntervalInput принимает интервал в секундах или в минутах.
+// parseIntervalInput принимает интервал с единицей: 30м, 1ч, 6ч, 1800с
+// (число без единицы трактуется как минуты).
 func parseIntervalInput(text string, minSeconds int) (int, error) {
 	compact := strings.ToLower(strings.TrimSpace(text))
-	compact = strings.ReplaceAll(compact, " ", "")
-	compact = strings.ReplaceAll(compact, "\t", "")
+	compact = strings.NewReplacer(" ", "", "\t", "", "\n", "", "\r", "").Replace(compact)
+	rangeErr := fmt.Errorf("Интервал должен быть от %s до %s (например: 30м, 1ч, 6ч).",
+		formatIntervalDuration(minSeconds), formatIntervalDuration(maxRuleIntervalSeconds))
 	if compact == "" {
-		return 0, fmt.Errorf("Введите интервал в секундах (от %d до %d).", minSeconds, maxRuleIntervalSeconds)
+		return 0, rangeErr
 	}
 	i := 0
 	for i < len(compact) && compact[i] >= '0' && compact[i] <= '9' {
 		i++
 	}
 	if i == 0 {
-		return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
+		return 0, rangeErr
 	}
-	numStr := compact[:i]
-	unit := compact[i:]
-	value, err := strconv.Atoi(numStr)
+	value, err := strconv.Atoi(compact[:i])
 	if err != nil || value <= 0 {
-		return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
+		return 0, rangeErr
 	}
+	unit := compact[i:]
 	switch unit {
-	case "", "с", "сек", "секунд", "s":
-	case "м", "мин", "минут", "минуты", "минута", "m":
+	case "", "м", "мин", "минуты", "минута", "минут", "m":
 		if value > maxRuleIntervalSeconds/60 {
-			return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
+			return 0, rangeErr
 		}
 		value *= 60
+	case "с", "сек", "секунд", "секунды", "s":
+		// Уже в секундах.
+	case "ч", "час", "часа", "часов", "h":
+		if value > maxRuleIntervalSeconds/3600 {
+			return 0, rangeErr
+		}
+		value *= 3600
 	default:
-		return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
+		return 0, rangeErr
 	}
 	if value < minSeconds || value > maxRuleIntervalSeconds {
-		return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
+		return 0, rangeErr
 	}
 	return value, nil
 }
@@ -1718,14 +1740,14 @@ func areaKeyboard(regionID int) *tgbotapi.InlineKeyboardMarkup {
 }
 
 func intervalKeyboard(lim config.Limits) *tgbotapi.InlineKeyboardMarkup {
-	presets := []int{60, 120, 300, 600}
+	presets := []int{1800, 3600, 7200, 21600}
 	rows := make([][]tgbotapi.InlineKeyboardButton, 0, len(presets)+1)
 	var current []tgbotapi.InlineKeyboardButton
 	for _, sec := range presets {
 		if sec < lim.MinIntervalSeconds || sec > maxRuleIntervalSeconds {
 			continue
 		}
-		label := fmt.Sprintf("%d мин", sec/60)
+		label := formatIntervalDuration(sec)
 		btn := tgbotapi.NewInlineKeyboardButtonData(label, cbDlgInt+strconv.Itoa(sec))
 		current = append(current, btn)
 		if len(current) == 2 {
@@ -1763,21 +1785,38 @@ func sellerKeyboard(ruleID int64) tgbotapi.InlineKeyboardMarkup {
 
 func (b *Bot) sendIncludePrompt(chatID int64) error {
 	markup := skipKeyboard()
-	return b.sendText(chatID, "Шаг 2/6. Введите модели или слова «любое из» через запятую или пропустите.", &markup)
+	return b.sendText(chatID,
+		"<b>Шаг 2/6 — Модели или слова (любое из).</b>\n\n"+
+			"Уточнение к шагу 1: через запятую перечислите слова/модели, хотя бы одно из которых должно встретиться в объявлении.\n"+
+			"Пример: <code>1010, 1011, 1012, 1810</code>\n\n"+
+			"Бот возьмёт объявления по фразе из шага 1 и оставит только те, где есть одно из этих слов. Если уточнение не нужно — «Пропустить».",
+		&markup)
 }
 
 func (b *Bot) sendExcludePrompt(chatID int64) error {
 	markup := skipKeyboard()
-	return b.sendText(chatID, "Шаг 3/6. Введите слова для исключения через запятую или пропустите.", &markup)
+	return b.sendText(chatID,
+		"<b>Шаг 3/6 — Что исключить?</b>\n\n"+
+			"Через запятую перечислите слова, при встрече с которыми объявление не подходит.\n"+
+			"Пример: <code>коробка, запчасти, не работает</code>\n\n"+
+			"Если исключать нечего — нажмите «Пропустить».",
+		&markup)
 }
 
 func (b *Bot) sendPricePrompt(chatID int64) error {
 	markup := skipKeyboard()
-	return b.sendText(chatID, "Шаг 4/6. Введите цену в BYN: «до 300», «от 100 до 300», «100-300» или пропустите.", &markup)
+	return b.sendText(chatID,
+		"<b>Шаг 4/6 — Цена в BYN.</b>\n\n"+
+			"Введите цену: <code>до 300</code>, <code>от 100 до 300</code> или <code>100-300</code>.\n"+
+			"Если цена не важна — нажмите «Пропустить».",
+		&markup)
 }
 
 func (b *Bot) sendGeoPrompt(chatID int64) error {
-	return b.sendText(chatID, "Шаг 5/6. Выберите географию поиска:", geoKeyboard())
+	return b.sendText(chatID,
+		"<b>Шаг 5/6 — География.</b>\n\n"+
+			"Выберите кнопкой: вся Беларусь, область, а затем вся область или конкретный город/район.",
+		geoKeyboard())
 }
 
 func (b *Bot) sendAreaPrompt(chatID int64, regionID int) error {
@@ -1785,13 +1824,20 @@ func (b *Bot) sendAreaPrompt(chatID int64, regionID int) error {
 	if region, ok := kufar.RegionByID(regionID); ok {
 		regionName = region.Name
 	}
-	return b.sendText(chatID, "Выберите город или район («Вся область» — весь регион "+regionName+"):", areaKeyboard(regionID))
+	return b.sendText(chatID,
+		fmt.Sprintf("Выберите город или район («Вся область» — весь регион %s):", regionName),
+		areaKeyboard(regionID))
 }
 
 func (b *Bot) sendIntervalPrompt(chatID int64) error {
 	lim := b.limits()
+	minLabel := formatIntervalDuration(lim.MinIntervalSeconds)
+	maxLabel := formatIntervalDuration(maxRuleIntervalSeconds)
 	return b.sendText(chatID,
-		fmt.Sprintf("Шаг 6/6. Выберите интервал опроса или введите свой в секундах (от %d до %d):", lim.MinIntervalSeconds, maxRuleIntervalSeconds),
+		fmt.Sprintf("<b>Шаг 6/6 — Интервал фоновой проверки.</b>\n\n"+
+			"Минимум %s, максимум %s. Выберите кнопкой или введите свой: <code>30м</code>, <code>1ч</code>, <code>2ч</code>, <code>6ч</code>.\n"+
+			"Чем реже проверка, тем меньше нагрузки на Kufar; для отслеживания новых объявлений обычно достаточно 1–6 часов.",
+			minLabel, maxLabel),
 		intervalKeyboard(lim))
 }
 
@@ -1834,7 +1880,7 @@ func formatAddConfirmation(r model.Rule) string {
 	}
 	sb.WriteString("\nГеография: ")
 	sb.WriteString(html.EscapeString(formatRuleGeography(r)))
-	fmt.Fprintf(&sb, "\nИнтервал: %d сек", r.IntervalSeconds)
+	fmt.Fprintf(&sb, "\nИнтервал: %s", formatIntervalDuration(r.IntervalSeconds))
 	sb.WriteString("\n\nСохранить правило?")
 	return sb.String()
 }

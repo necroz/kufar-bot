@@ -15,8 +15,8 @@ import (
 var ErrValidation = errors.New("rule validation failed")
 
 const (
-	// maxRuleIntervalSeconds — верхняя граница интервала опроса правила.
-	maxRuleIntervalSeconds = 3600
+	// maxRuleIntervalSeconds — верхняя граница интервала опроса правила (6 часов).
+	maxRuleIntervalSeconds = 6 * 60 * 60
 
 	// Значения по умолчанию, если поле Limits не заполнено.
 	defaultMaxQueriesPerRule  = 3
@@ -24,7 +24,7 @@ const (
 	defaultMaxKeywordLength   = 50
 	defaultMaxQueryLength     = 100
 	defaultMaxNameLength      = 64
-	defaultMinIntervalSeconds = 60
+	defaultMinIntervalSeconds = 1800
 )
 
 // resolvedLimits подставляет значения по умолчанию для незаполненных полей
@@ -100,7 +100,7 @@ func ValidateRule(r model.Rule, limits config.Limits) error {
 	}
 
 	if r.IntervalSeconds < limits.MinIntervalSeconds || r.IntervalSeconds > maxRuleIntervalSeconds {
-		return fmt.Errorf("%w: интервал должен быть от %d до %d секунд", ErrValidation, limits.MinIntervalSeconds, maxRuleIntervalSeconds)
+		return fmt.Errorf("%w: интервал должен быть от %d до %d секунд (от 30 минут до 6 часов)", ErrValidation, limits.MinIntervalSeconds, maxRuleIntervalSeconds)
 	}
 
 	if r.Region != nil {

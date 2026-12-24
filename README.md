@@ -13,8 +13,13 @@ IP и вебхук не нужны), хранит данные в SQLite и по
   интервал проверки.
 - Уведомления о новых объявлениях в Telegram: фото (или текст-fallback),
   цена в BYN, локация, описание и кнопка «Открыть на Kufar».
-- Команды: `/start`, `/help`, `/add`, `/list`, `/show <id>`, `/status`,
+- Команды: `/start`, `/menu`, `/help`, `/add`, `/list`, `/show <id>`, `/status`,
   `/edit <id>`, `/cat <текст>`, `/cancel`, `/delete_me`, `/admin`.
+- Кнопочное меню на `/start` и `/menu`: добавить поиск, мои поиски, инструкция,
+  статус. В `/help` — пошаговая инструкция по заполнению критериев с примером
+  «Keenetic + 1010, 1011, 1012, 1810».
+- Фоновая проверка с разумной частотой: минимум раз в 30 минут, по умолчанию
+  раз в час, варианты 30 минут / 1 час / 2 часа / 6 часов (максимум 6 часов).
 - Импорт фильтров по ссылке Kufar (без скачивания страницы), справочник
   регионов и категорий.
 - MQTT discovery для Home Assistant, состояние правил и события о новых лотах
@@ -102,7 +107,8 @@ IP и вебхук не нужны), хранит данные в SQLite и по
 
    ```text
    start - Начать работу
-   help - Справка
+   menu - Главное меню
+   help - Справка и инструкция
    add - Добавить правило
    list - Мои правила
    show - Показать правило и лоты
@@ -135,8 +141,8 @@ IP и вебхук не нужны), хранит данные в SQLite и по
 | `DATABASE_PATH` | `/data/kufar-bot.db` | Путь к SQLite |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `MAX_RULES_PER_USER` | `3` | Правил на пользователя |
-| `DEFAULT_RULE_INTERVAL_SECONDS` | `120` | Интервал проверки по умолчанию |
-| `MIN_RULE_INTERVAL_SECONDS` | `60` | Минимальный интервал |
+| `DEFAULT_RULE_INTERVAL_SECONDS` | `3600` | Интервал проверки по умолчанию (1 час) |
+| `MIN_RULE_INTERVAL_SECONDS` | `1800` | Минимальный интервал (30 минут) |
 | `MAX_QUERIES_PER_RULE` | `3` | Поисковых фраз в правиле |
 | `MAX_KEYWORDS_PER_LIST` | `20` | Слов в include/exclude |
 | `MAX_KEYWORD_LENGTH` | `50` | Длина слова |
@@ -260,7 +266,7 @@ MQTT_OWNER_TELEGRAM_ID=ваш_telegram_id
   Без хотя бы одного администратора бот не стартует; заблокировать
   администратора нельзя.
 - Действуют квоты из `.env`: `MAX_RULES_PER_USER`, интервалы
-  `MIN_RULE_INTERVAL_SECONDS`–3600, `MAX_QUERIES_PER_RULE`,
+  `MIN_RULE_INTERVAL_SECONDS`–21600 (30 минут – 6 часов), `MAX_QUERIES_PER_RULE`,
   `MAX_KEYWORDS_PER_LIST`, `MAX_KEYWORD_LENGTH`, `MAX_QUERY_LENGTH`,
   `MAX_NAME_LENGTH`, `MAX_PAGES_PER_QUERY`, а также антиспам команд
   (burst 5, 1 действие/сек на пользователя) и лимит 5 отдельных карточек за

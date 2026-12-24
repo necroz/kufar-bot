@@ -51,9 +51,9 @@ func TestValidateRuleAcceptsValid(t *testing.T) {
 		if err := ValidateRule(r, testLimits()); err != nil {
 			t.Fatalf("минимальное правило отклонено: %v", err)
 		}
-		r.IntervalSeconds = 3600
+		r.IntervalSeconds = 21600
 		if err := ValidateRule(r, testLimits()); err != nil {
-			t.Fatalf("интервал 3600 отклонён: %v", err)
+			t.Fatalf("интервал 21600 (6 ч) отклонён: %v", err)
 		}
 	})
 
@@ -110,7 +110,7 @@ func TestValidateRuleRejectsBadInput(t *testing.T) {
 		"слово длиннее 50":      func(r *model.Rule) { r.IncludeAny = []string{strings.Repeat("a", 51)} },
 		"исключение длиннее 50": func(r *model.Rule) { r.ExcludeAny = []string{strings.Repeat("a", 51)} },
 		"интервал 59":           func(r *model.Rule) { r.IntervalSeconds = 59 },
-		"интервал 3601":         func(r *model.Rule) { r.IntervalSeconds = 3601 },
+		"интервал 21601":        func(r *model.Rule) { r.IntervalSeconds = 21601 },
 		"интервал 0":            func(r *model.Rule) { r.IntervalSeconds = 0 },
 		"цена min больше max":   func(r *model.Rule) { r.PriceMinKopecks = int64Ptr(40000) },
 		"отрицательная цена":    func(r *model.Rule) { r.PriceMinKopecks = int64Ptr(-1) },

@@ -135,6 +135,11 @@ func NextPollDelay(rule model.Rule, limits config.Limits) time.Duration {
 	if rule.IntervalSeconds <= 0 && limits.DefaultIntervalSeconds > 0 {
 		interval = time.Duration(limits.DefaultIntervalSeconds) * time.Second
 	}
+	if limits.MinIntervalSeconds > 0 {
+		if minInterval := time.Duration(limits.MinIntervalSeconds) * time.Second; interval < minInterval {
+			interval = minInterval
+		}
+	}
 	if interval < 0 {
 		interval = 0
 	}

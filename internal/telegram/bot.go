@@ -259,7 +259,9 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 	case "start":
 		return b.handleStartCommand(m)
 	case "help":
-		return b.sendText(m.Chat.ID, "Команды:\n/add — создать правило или /add &lt;ссылка Kufar&gt;\n/list — мои правила\n/edit &lt;id&gt; — изменить правило\n/show &lt;id&gt; — показать лоты\n/status — статус\n/cat &lt;текст&gt; — категории Kufar\n/help — помощь\n/cancel — отменить текущий диалог\n/admin — статистика (админы)\n/delete_me — удалить мои данные", nil)
+		return b.sendHelp(m.Chat.ID)
+	case "menu":
+		return b.sendMenu(m.Chat.ID)
 	case "list":
 		return b.handleListCommand(ctx, m)
 	case "show":
@@ -294,6 +296,9 @@ func (b *Bot) dispatchCallback(ctx context.Context, q *tgbotapi.CallbackQuery, u
 		return b.handleDeleteMeAnswer(ctx, q, true)
 	case cbDeleteMeNo:
 		return b.handleDeleteMeAnswer(ctx, q, false)
+	}
+	if handled, err := b.handleMenuCallback(ctx, q, user); err != nil || handled {
+		return err
 	}
 	if handled, err := b.handleRuleCallback(ctx, q, user); err != nil || handled {
 		return err

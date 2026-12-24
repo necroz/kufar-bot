@@ -50,6 +50,11 @@ const (
 	// maxNewNotificationsPerCycle ограничивает число отдельных карточек за цикл.
 	maxNewNotificationsPerCycle = 5
 	defaultMinRequestInterval   = 400 * time.Millisecond
+	// Интервалы опроса: минимум 30 минут, по умолчанию 1 час, максимум 6 часов.
+	defaultDefaultIntervalSeconds = 3600
+	defaultMinIntervalSeconds     = 1800
+	minAllowedIntervalSeconds     = 1800
+	maxAllowedIntervalSeconds     = 6 * 3600
 )
 
 // Load строит конфигурацию из функции getenv. Обязательны TELEGRAM_BOT_TOKEN
@@ -151,8 +156,8 @@ func loadMQTT(get func(string) string) (MQTTConfig, error) {
 func loadLimits(get func(string) string) (Limits, error) {
 	defaults := Limits{
 		MaxRulesPerUser:                 3,
-		DefaultIntervalSeconds:          120,
-		MinIntervalSeconds:              60,
+		DefaultIntervalSeconds:          defaultDefaultIntervalSeconds,
+		MinIntervalSeconds:              defaultMinIntervalSeconds,
 		MaxQueriesPerRule:               3,
 		MaxKeywordsPerList:              20,
 		MaxKeywordLength:                50,
@@ -188,6 +193,13 @@ func loadLimits(get func(string) string) (Limits, error) {
 			return Limits{}, fmt.Errorf("%s: ожидается положительное целое число", field.name)
 		}
 		*field.dst = value
+	}
+
+	if limits.MinIntervalSeconds < minAllowedIntervalSeconds {
+		return Limits{}, fmt.Errorf("MIN_RULE_INTERVAL_SECONDS: минимум %d секунд (30 минут)", minAllowedIntervalSeconds)
+	}
+	if limits.DefaultIntervalSeconds < limits.MinIntervalSeconds || limits.DefaultIntervalSeconds > maxAllowedIntervalSeconds {
+		return Limits{}, fmt.Errorf("DEFAULT_RULE_INTERVAL_SECONDS: должен быть от MIN_RULE_INTERVAL_SECONDS до %d секунд", maxAllowedIntervalSeconds)
 	}
 
 	if raw := get("KUFAR_MIN_REQUEST_INTERVAL"); raw != "" {

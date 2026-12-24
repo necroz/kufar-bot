@@ -35,7 +35,14 @@ func (b *Bot) handleStartCommand(m *tgbotapi.Message) error {
 			return err
 		}
 	}
-	return b.sendText(m.Chat.ID, "Здравствуйте! Я помогу следить за объявлениями Kufar. Используйте /help, чтобы увидеть команды.", nil)
+	return b.sendText(m.Chat.ID,
+		"Здравствуйте! Я помогу следить за объявлениями Kufar.\n\n"+
+			"• /add — создать правило поиска\n"+
+			"• /list — мои правила\n"+
+			"• /show &lt;id&gt; — показать подходящие лоты сейчас\n"+
+			"• /help — пошаговая инструкция и все команды\n\n"+
+			"Выберите действие кнопками ниже или откройте /help.",
+		menuKeyboard())
 }
 
 // handleListCommand показывает только правила вызывающего пользователя.
@@ -43,18 +50,22 @@ func (b *Bot) handleListCommand(ctx context.Context, m *tgbotapi.Message) error 
 	if b == nil || m == nil || m.From == nil || m.Chat == nil {
 		return nil
 	}
-	if b.svc == nil {
+	return b.sendRulesList(ctx, m.Chat.ID, m.From.ID)
+}
+
+func (b *Bot) sendRulesList(ctx context.Context, chatID, ownerID int64) error {
+	if b == nil || b.svc == nil {
 		return errors.New("telegram: сервис правил не настроен")
 	}
-	rulesList, err := b.svc.ListRules(ctx, m.From.ID)
+	rulesList, err := b.svc.ListRules(ctx, ownerID)
 	if err != nil {
 		return err
 	}
 	if len(rulesList) == 0 {
-		return b.sendText(m.Chat.ID, "У вас пока нет правил. Создайте первое командой /add.", nil)
+		return b.sendText(chatID, "У вас пока нет правил. Создайте первое кнопкой «Добавить поиск» или командой /add.", menuKeyboard())
 	}
 	for _, rule := range rulesList {
-		if err := b.sendText(m.Chat.ID, formatRuleCard(rule), ruleKeyboard(rule)); err != nil {
+		if err := b.sendText(chatID, formatRuleCard(rule), ruleKeyboard(rule)); err != nil {
 			return err
 		}
 	}
@@ -122,17 +133,21 @@ func (b *Bot) handleStatusCommand(ctx context.Context, m *tgbotapi.Message) erro
 	if b == nil || m == nil || m.From == nil || m.Chat == nil {
 		return nil
 	}
-	if b.svc == nil {
+	return b.sendStatus(ctx, m.Chat.ID, m.From.ID)
+}
+
+func (b *Bot) sendStatus(ctx context.Context, chatID, ownerID int64) error {
+	if b == nil || b.svc == nil {
 		return errors.New("telegram: сервис правил не настроен")
 	}
-	rulesList, err := b.svc.ListRules(ctx, m.From.ID)
+	rulesList, err := b.svc.ListRules(ctx, ownerID)
 	if err != nil {
 		return err
 	}
 	var sb strings.Builder
 	sb.WriteString("<b>Состояние бота</b>")
 	// Статус MQTT/планировщика видит только владелец инстанса.
-	if b.canSeeStatus(m.From.ID) {
+	if b.canSeeStatus(ownerID) {
 		if status := strings.TrimSpace(b.statusSource()); status != "" {
 			sb.WriteString("\n")
 			sb.WriteString(html.EscapeString(status))
@@ -140,7 +155,7 @@ func (b *Bot) handleStatusCommand(ctx context.Context, m *tgbotapi.Message) erro
 	}
 	if len(rulesList) == 0 {
 		sb.WriteString("\n\nПравил пока нет.")
-		return b.sendText(m.Chat.ID, sb.String(), nil)
+		return b.sendText(chatID, sb.String(), nil)
 	}
 	sb.WriteString("\n\n<b>Ваши правила</b>")
 	for _, rule := range rulesList {
@@ -164,5 +179,5 @@ func (b *Bot) handleStatusCommand(ctx context.Context, m *tgbotapi.Message) erro
 			sb.WriteString(html.EscapeString(msg))
 		}
 	}
-	return b.sendText(m.Chat.ID, sb.String(), nil)
+	return b.sendText(chatID, sb.String(), nil)
 }
