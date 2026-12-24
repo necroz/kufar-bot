@@ -1,10 +1,29 @@
-# kufar-bot
+# Kufar Bot
 
-Telegram-бот на Go для мониторинга объявлений на [Kufar](https://kufar.by) с
-личными правилами поиска, уведомлениями о новых лотах в Telegram и опциональной
-публикацией в MQTT/Home Assistant. Бот работает через long polling (публичный
-IP и вебхук не нужны), хранит данные в SQLite и поставляется с `docker-compose`
-вместе с брокером Mosquitto.
+[![CI](https://github.com/necroz/kufar-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/necroz/kufar-bot/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/github/go-mod/go-version/necroz/kufar-bot)](go.mod)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Docker Compose](https://img.shields.io/badge/Docker%20Compose-ready-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+
+**Telegram-бот для мониторинга объявлений на [Kufar.by](https://kufar.by).**
+Настройте личные правила поиска — бот будет сам проверять новые объявления и
+присылать подходящие лоты в Telegram. Дополнительно умеет публиковать события в
+MQTT для Home Assistant.
+
+Бот написан на Go, работает через long polling (публичный IP и вебхук не нужны),
+хранит данные в SQLite и разворачивается вместе с брокером Mosquitto через
+`docker compose`.
+
+## Как это работает
+
+```mermaid
+flowchart LR
+    U[Telegram] <-->|long polling| B[kufar-bot]
+    B --> DB[(SQLite)]
+    B -->|HTTPS| K[Kufar API]
+    B -.->|MQTT| M[Mosquitto]
+    M -.-> HA[Home Assistant]
+```
 
 ## Возможности
 
