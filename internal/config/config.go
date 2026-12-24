@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ type Config struct {
 	MQTT          MQTTConfig
 	DatabasePath  string
 	LogLevel      string
+	KufarProxyURL string // необязательный HTTP/SOCKS-прокси для запросов к Kufar
 	Limits        Limits
 }
 
@@ -111,6 +113,14 @@ func Load(getenv func(string) string) (Config, error) {
 		logLevel = "info"
 	}
 
+	kufarProxyURL := get("KUFAR_PROXY_URL")
+	if kufarProxyURL != "" {
+		u, err := url.Parse(kufarProxyURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
+			return Config{}, errors.New("KUFAR_PROXY_URL: ожидается http(s) или socks5 URL прокси")
+		}
+	}
+
 	return Config{
 		TelegramToken: token,
 		AdminIDs:      adminIDs,
@@ -119,6 +129,7 @@ func Load(getenv func(string) string) (Config, error) {
 		MQTT:          mqttCfg,
 		DatabasePath:  databasePath,
 		LogLevel:      logLevel,
+		KufarProxyURL: kufarProxyURL,
 		Limits:        limits,
 	}, nil
 }

@@ -150,6 +150,7 @@ IP и вебхук не нужны), хранит данные в SQLite и по
 | `MAX_NAME_LENGTH` | `64` | Длина имени правила |
 | `MAX_PAGES_PER_QUERY` | `2` | Страниц Kufar на запрос |
 | `KUFAR_MIN_REQUEST_INTERVAL` | `400ms` | Минимальная пауза между запросами к Kufar |
+| `KUFAR_PROXY_URL` | пусто | Необязательный HTTP/SOCKS-прокси только для `api.kufar.by` (если VPS зарубежный и Kufar отвечает 403) |
 
 ## Локальная разработка
 
@@ -179,6 +180,20 @@ docker compose config >/dev/null
 rm .env
 git grep -nE 'BOT_TOKEN=.+|MQTT_PASSWORD=.+|PASSWORD=.+' -- ':!*.example' || true
 ```
+
+## Блокировка Kufar по IP (403)
+
+Kufar может отвечать `403 Доступ ограничен` на запросы с зарубежных IP. Если
+VPS находится вне Беларуси, укажите в `.env` адрес HTTP/SOCKS-прокси с
+белорусским выходом — он будет использоваться **только** для запросов к
+`api.kufar.by`, остальной трафик (Telegram, MQTT) идёт напрямую:
+
+```dotenv
+KUFAR_PROXY_URL=http://10.77.0.2:18080
+```
+
+Прокси должен быть доступен с VPS, например по WireGuard, и желательно
+ограничивать его только доменом `api.kufar.by:443`.
 
 ## Mosquitto и WireGuard
 

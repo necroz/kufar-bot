@@ -37,6 +37,7 @@ const (
 type Client struct {
 	baseURL     string
 	httpClient  *http.Client
+	proxyErr    error
 	minInterval time.Duration
 	now         func() time.Time
 	sleep       func(time.Duration)
@@ -83,6 +84,40 @@ func WithHTTPClient(h *http.Client) ClientOption {
 		if h != nil {
 			c.httpClient = h
 		}
+	}
+}
+
+// WithProxyURL направляет запросы к Kufar через HTTP/SOCKS-прокси.
+// Пустая строка отключает прокси. Некорректный URL фиксируется как ошибка
+// клиента без логирования самого URL (в нём могут быть учётные данные).
+func WithProxyURL(raw string) ClientOption {
+	return func(c *Client) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		proxyURL, err := url.Parse(raw)
+		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
+			c.proxyErr = errors.New("kufar: некорректный URL прокси")
+			return
+		}
+		if c.httpClient == nil {
+			c.httpClient = &http.Client{Timeout: defaultRequestTimeout}
+		}
+		var transport *http.Transport
+		if existing, ok := c.httpClient.Transport.(*http.Transport); ok {
+			transport = existing.Clone()
+		} else if c.httpClient.Transport == nil {
+			if base, ok := http.DefaultTransport.(*http.Transport); ok {
+				transport = base.Clone()
+			} else {
+				transport = &http.Transport{}
+			}
+		} else {
+			transport = &http.Transport{}
+		}
+		transport.Proxy = http.ProxyURL(proxyURL)
+		c.httpClient.Transport = transport
 	}
 }
 
@@ -339,6 +374,9 @@ func buildImageURL(img apiImage) string {
 // Retry-After на 429) и разбирает JSON в out. Текст ошибок не содержит URL
 // с пользовательским запросом и секретов.
 func (c *Client) doJSON(ctx context.Context, endpoint string, q url.Values, out any) error {
+	if c.proxyErr != nil {
+		return c.proxyErr
+	}
 	fullURL := endpoint
 	if encoded := q.Encode(); encoded != "" {
 		fullURL += "?" + encoded

@@ -49,7 +49,7 @@ func run() error {
 		}
 	}()
 
-	kufarClient := kufar.NewClient(kufarBaseURL, cfg.Limits.KufarMinRequestInterval)
+	kufarClient := kufar.NewClient(kufarBaseURL, cfg.Limits.KufarMinRequestInterval, kufar.WithProxyURL(cfg.KufarProxyURL))
 	tgClient, err := telegram.NewTelegramClient(cfg.TelegramToken)
 	if err != nil {
 		return err
