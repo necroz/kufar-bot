@@ -1080,8 +1080,8 @@ func TestSecurityStartClearsNotificationsPause(t *testing.T) {
 	// 403 от Telegram ставит паузу уведомлений владельцу правила.
 	env.tg.setSendErr(telegram.ErrBotBlocked)
 	ad := kufar.Ad{ID: 1, Subject: "Лот", PriceKopecks: 1000, URL: "https://www.kufar.by/item/1", ListTime: env.clock.Now()}
-	if err := env.bot.NotifyNewAds(context.Background(), aliceID, ruleA, []kufar.Ad{ad}); err != nil {
-		t.Fatalf("NotifyNewAds: %v", err)
+	if err := env.bot.NotifyNewAds(context.Background(), aliceID, ruleA, []kufar.Ad{ad}); !errors.Is(err, telegram.ErrBotBlocked) {
+		t.Fatalf("NotifyNewAds: ошибка=%v, ожидалось ErrBotBlocked", err)
 	}
 	env.tg.setSendErr(nil)
 	if err := env.store.SetNotificationsPaused(bobID, true, env.clock.Now()); err != nil {

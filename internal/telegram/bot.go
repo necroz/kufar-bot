@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -95,19 +96,26 @@ type Bot struct {
 	callbackHandler CallbackHandler
 	textHandler     TextHandler
 	dialogs         *dialogManager
+	userLocks       *keyedLock
 }
 
 // NewBot создаёт бота. Токен не сохраняется в полях и не попадает в логи;
 // список администраторов берётся только из cfg.AdminIDs.
 func NewBot(cfg config.Config, st *store.Store, svc *rules.Service, tg TelegramClient, opts ...BotOption) *Bot {
+	// Бот не хранит токен Telegram и пароль MQTT: они ему не нужны после
+	// создания клиентов, а лишнее хранение секретов повышает риск утечки.
+	cfg.TelegramToken = ""
+	cfg.MQTT.Username = ""
+	cfg.MQTT.Password = ""
 	b := &Bot{
-		cfg:     cfg,
-		store:   st,
-		svc:     svc,
-		tg:      tg,
-		now:     time.Now,
-		sleep:   sleepWithContext,
-		dialogs: newDialogManager(),
+		cfg:       cfg,
+		store:     st,
+		svc:       svc,
+		tg:        tg,
+		now:       time.Now,
+		sleep:     sleepWithContext,
+		dialogs:   newDialogManager(),
+		userLocks: newKeyedLock(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -123,13 +131,21 @@ func NewBot(cfg config.Config, st *store.Store, svc *rules.Service, tg TelegramC
 	return b
 }
 
-// Run получает обновления через long polling до отмены ctx.
+const maxConcurrentUpdates = 8
+
+// Run получает обновления через long polling до отмены ctx. Обновления разных
+// пользователей обрабатываются параллельно (не более maxConcurrentUpdates), а
+// обновления одного пользователя — строго последовательно.
 func (b *Bot) Run(ctx context.Context) error {
 	if b == nil || b.tg == nil {
 		return errors.New("telegram: клиент не настроен")
 	}
 	updates := b.tg.GetUpdatesChan(tgbotapi.UpdateConfig{Timeout: 30, Offset: 0})
 	defer b.tg.StopReceivingUpdates()
+
+	sem := make(chan struct{}, maxConcurrentUpdates)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for {
 		select {
 		case <-ctx.Done():
@@ -138,11 +154,34 @@ func (b *Bot) Run(ctx context.Context) error {
 			if !ok {
 				return nil
 			}
-			if err := b.HandleUpdate(ctx, update); err != nil && ctx.Err() == nil {
-				slog.Error("ошибка обработки обновления Telegram", "update_id", update.UpdateID, "error", err)
-			}
+			wg.Add(1)
+			go func(u tgbotapi.Update) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
+				defer func() { <-sem }()
+				unlock := b.userLocks.Lock(updateUserID(u))
+				defer unlock()
+				if err := b.HandleUpdate(ctx, u); err != nil && ctx.Err() == nil {
+					slog.Error("ошибка обработки обновления Telegram", "update_id", u.UpdateID, "error", err)
+				}
+			}(update)
 		}
 	}
+}
+
+// updateUserID возвращает ID отправителя обновления для ключа сериализации.
+func updateUserID(u tgbotapi.Update) int64 {
+	if u.Message != nil && u.Message.From != nil {
+		return u.Message.From.ID
+	}
+	if u.CallbackQuery != nil && u.CallbackQuery.From != nil {
+		return u.CallbackQuery.From.ID
+	}
+	return 0
 }
 
 // HandleUpdate обрабатывает только message и callback_query из личных чатов.
@@ -186,7 +225,7 @@ func (b *Bot) handleCallback(ctx context.Context, q *tgbotapi.CallbackQuery) err
 	if q == nil || q.From == nil {
 		return nil
 	}
-	if q.Message != nil && q.Message.Chat != nil && !isPrivateChat(q.Message.Chat) {
+	if q.Message == nil || q.Message.Chat == nil || !isPrivateChat(q.Message.Chat) {
 		return nil
 	}
 	if !b.limiter.Allow(q.From.ID) {

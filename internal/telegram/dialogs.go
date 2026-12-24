@@ -323,7 +323,7 @@ func (b *Bot) handleEditCommand(ctx context.Context, m *tgbotapi.Message, args s
 	}
 	fields := strings.Fields(args)
 	if len(fields) == 0 {
-		return b.sendText(m.Chat.ID, "Использование: /edit <id правила>.", nil)
+		return b.sendText(m.Chat.ID, "Использование: /edit &lt;id правила&gt;.", nil)
 	}
 	ruleID, ok := parseStrictPositiveInt(fields[0])
 	if !ok {
@@ -338,8 +338,10 @@ func (b *Bot) handleEditCommand(ctx context.Context, m *tgbotapi.Message, args s
 		return b.sendText(m.Chat.ID, "Не удалось открыть правило. Попробуйте позже.", nil)
 	}
 	if len(fields) >= 2 {
+		b.clearDialog(m.From.ID)
 		return b.startEditField(ctx, nil, m.Chat.ID, m.From.ID, rule.ID, strings.ToLower(fields[1]), "")
 	}
+	b.clearDialog(m.From.ID)
 	return b.sendEditMenu(m.Chat.ID, rule)
 }
 
@@ -517,6 +519,9 @@ func (b *Bot) handleAddDialogText(ctx context.Context, m *tgbotapi.Message, user
 		}
 		return b.sendGeoPrompt(chatID)
 
+	case stepGeo:
+		return b.sendText(chatID, "Выберите регион кнопками ниже.", nil)
+
 	case stepAreas:
 		return b.sendText(chatID, "Выберите город или район кнопками ниже.", nil)
 
@@ -568,7 +573,7 @@ func (b *Bot) handleEditDialogText(ctx context.Context, m *tgbotapi.Message, use
 			return b.sendText(chatID, "Выберите город или район кнопками ниже.", nil)
 		default:
 			b.clearDialog(userID)
-			return b.sendText(chatID, "Диалог устарел. Откройте /edit <id> заново.", nil)
+			return b.sendText(chatID, "Диалог устарел. Откройте /edit &lt;id&gt; заново.", nil)
 		}
 	}
 
@@ -650,7 +655,7 @@ func (b *Bot) handleEditDialogText(ctx context.Context, m *tgbotapi.Message, use
 		return b.sendText(chatID, "Выберите регион кнопками ниже.", nil)
 	default:
 		b.clearDialog(userID)
-		return b.sendText(chatID, "Неизвестное поле редактирования. Откройте /edit <id> заново.", nil)
+		return b.sendText(chatID, "Неизвестное поле редактирования. Откройте /edit &lt;id&gt; заново.", nil)
 	}
 }
 
@@ -1056,7 +1061,7 @@ func (b *Bot) handleDlgInt(ctx context.Context, q *tgbotapi.CallbackQuery, owner
 	}
 	updated, ok := b.snapshotDialog(ownerID)
 	if !ok {
-		return nil
+		return b.tg.AnswerCallback(q.ID, "Диалог не найден")
 	}
 	if err := b.tg.AnswerCallback(q.ID, "Интервал выбран"); err != nil {
 		return err
@@ -1192,7 +1197,7 @@ func (b *Bot) startEditField(ctx context.Context, q *tgbotapi.CallbackQuery, cha
 			"Введите значение", &markup)
 	case "cat", "category":
 		return b.startEditPrompt(q, chatID, ownerID, ruleID, "category",
-			"Введите ID категории (например, 16070). Список категорий: /cat <текст>.",
+			"Введите ID категории (например, 16070). Список категорий: /cat &lt;текст&gt;.",
 			"Введите значение", nil)
 	case "geo":
 		b.setDialog(ownerID, &dialogState{mode: dialogModeEdit, step: stepGeo, ruleID: ruleID, editField: "geo"})
@@ -1599,6 +1604,9 @@ func parseIntervalInput(text string, minSeconds int) (int, error) {
 	switch unit {
 	case "", "с", "сек", "секунд", "s":
 	case "м", "мин", "минут", "минуты", "минута", "m":
+		if value > maxRuleIntervalSeconds/60 {
+			return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
+		}
 		value *= 60
 	default:
 		return 0, fmt.Errorf("Интервал должен быть от %d до %d секунд.", minSeconds, maxRuleIntervalSeconds)
@@ -1615,7 +1623,7 @@ func parseCategoryInput(text string) (string, error) {
 		return "", nil
 	}
 	if !allDigits(s) || s[0] == '0' {
-		return "", errors.New("Некорректный ID категории. Введите числовой ID или /cat <текст>.")
+		return "", errors.New("Некорректный ID категории. Введите числовой ID или /cat &lt;текст&gt;.")
 	}
 	if len(s) > 32 {
 		return "", errors.New("Некорректный ID категории: слишком длинный.")

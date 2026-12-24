@@ -15,6 +15,7 @@ import (
 
 	"kufar-bot/internal/kufar"
 	"kufar-bot/internal/model"
+	"kufar-bot/internal/rules"
 )
 
 const (
@@ -48,13 +49,14 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// sendLimiter ограничивает исходящие сообщения одним в час на чат.
+// sendLimiter ограничивает исходящие сообщения одним в секунду на чат.
 type sendLimiter struct {
-	mu       sync.Mutex
-	last     map[int64]time.Time
-	interval time.Duration
-	now      func() time.Time
-	sleep    func(context.Context, time.Duration) error
+	mu          sync.Mutex
+	last        map[int64]time.Time
+	interval    time.Duration
+	now         func() time.Time
+	sleep       func(context.Context, time.Duration) error
+	lastCleanup time.Time
 }
 
 func newSendLimiter(now func() time.Time, sleep func(context.Context, time.Duration) error) *sendLimiter {
@@ -77,8 +79,24 @@ func (l *sendLimiter) wait(ctx context.Context, chatID int64) error {
 	if l == nil {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	now := l.now()
+	if l.lastCleanup.IsZero() {
+		l.lastCleanup = now
+	} else if now.After(l.lastCleanup) && now.Sub(l.lastCleanup) >= rateCleanupPeriod {
+		for id, last := range l.last {
+			if now.Sub(last) > rateBucketIdleTTL {
+				delete(l.last, id)
+			}
+		}
+		l.lastCleanup = now
+	}
 	var wait time.Duration
 	if last, ok := l.last[chatID]; ok {
 		if elapsed := now.Sub(last); elapsed < l.interval {
@@ -92,20 +110,25 @@ func (l *sendLimiter) wait(ctx context.Context, chatID int64) error {
 	sleep := l.sleep
 	l.mu.Unlock()
 	if wait <= 0 {
-		return nil
+		return ctx.Err()
 	}
 	return sleep(ctx, wait)
 }
 
 // NotifyNewAds отправляет до 5 карточек новых лотов, а остальные — одним
 // дайджестом со ссылкой /show <id>. При 403 ставит паузу уведомлений владельцу
-// и прекращает дальнейшую отправку в этом цикле.
+// и прекращает дальнейшую отправку в этом цикле. Если часть лотов уже
+// доставлена, возвращает *rules.PartialNotifyError со списком доставленных ID,
+// чтобы монитор не слал их повторно при следующем цикле.
 func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, ads []kufar.Ad) error {
 	if b == nil || b.tg == nil {
 		return errors.New("telegram: клиент не настроен")
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if rule.OwnerID != ownerID {
 		return nil
@@ -126,13 +149,21 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 		cards = ads[:maxCards]
 	}
 
+	delivered := make([]int64, 0, len(ads))
+	partial := func(deliveredIDs []int64, err error) error {
+		return &rules.PartialNotifyError{
+			Delivered: append([]int64(nil), deliveredIDs...),
+			Err:       err,
+		}
+	}
 	for _, ad := range cards {
 		if err := b.notifyAdCard(ctx, ownerID, ad); err != nil {
 			if errors.Is(err, ErrBotBlocked) {
-				return b.pauseNotificationsOnBlocked(ownerID)
+				return partial(delivered, b.pauseBlockedError(ownerID))
 			}
-			return err
+			return partial(delivered, err)
 		}
+		delivered = append(delivered, ad.ID)
 	}
 	if len(digestAds) > 0 {
 		text := formatAdsDigest(rule, digestAds)
@@ -142,12 +173,22 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 		})
 		if err != nil {
 			if errors.Is(err, ErrBotBlocked) {
-				return b.pauseNotificationsOnBlocked(ownerID)
+				return partial(delivered, b.pauseBlockedError(ownerID))
 			}
-			return err
+			return partial(delivered, err)
+		}
+		for _, ad := range digestAds {
+			delivered = append(delivered, ad.ID)
 		}
 	}
 	return nil
+}
+
+func (b *Bot) pauseBlockedError(ownerID int64) error {
+	if err := b.pauseNotificationsOnBlocked(ownerID); err != nil {
+		return fmt.Errorf("%w: %v", ErrBotBlocked, err)
+	}
+	return ErrBotBlocked
 }
 
 // NotifyOwnerProblem отправляет предупреждение владельцу правила.
@@ -225,6 +266,9 @@ func (b *Bot) notifyAdCard(ctx context.Context, ownerID int64, ad kufar.Ad) erro
 			return nil
 		}
 		if errors.Is(err, ErrBotBlocked) {
+			return err
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
 		var rateErr *RateLimitError

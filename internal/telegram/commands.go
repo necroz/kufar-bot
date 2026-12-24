@@ -68,7 +68,7 @@ func (b *Bot) handleShowCommand(ctx context.Context, m *tgbotapi.Message, args s
 	}
 	fields := strings.Fields(args)
 	if len(fields) != 1 {
-		return b.sendText(m.Chat.ID, "Использование: /show <id правила>.", nil)
+		return b.sendText(m.Chat.ID, "Использование: /show &lt;id правила&gt;.", nil)
 	}
 	ruleID, err := strconv.ParseInt(fields[0], 10, 64)
 	if err != nil || ruleID <= 0 {

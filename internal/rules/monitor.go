@@ -2,12 +2,14 @@ package rules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"kufar-bot/internal/config"
 	"kufar-bot/internal/kufar"
@@ -49,6 +51,28 @@ type Notifier interface {
 	NotifyAdmins(ctx context.Context, text string) error
 }
 
+// PartialNotifyError сообщает, что часть новых лотов уже доставлена, а
+// остальные — нет. Delivered содержит ID доставленных объявлений, чтобы
+// монитор пометил их seen и не слал повторно при следующем цикле.
+type PartialNotifyError struct {
+	Delivered []int64
+	Err       error
+}
+
+func (e *PartialNotifyError) Error() string {
+	if e == nil || e.Err == nil {
+		return "rules: частичная доставка уведомлений"
+	}
+	return e.Err.Error()
+}
+
+func (e *PartialNotifyError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // MonitorOption настраивает Monitor при создании.
 type MonitorOption func(*Monitor)
 
@@ -57,6 +81,7 @@ func WithMonitorClock(now func() time.Time) MonitorOption {
 	return func(m *Monitor) {
 		if now != nil {
 			m.now = now
+			m.customClock = true
 		}
 	}
 }
@@ -64,12 +89,13 @@ func WithMonitorClock(now func() time.Time) MonitorOption {
 // Monitor опрашивает активные правила, объединяет одинаковые запросы к Kufar,
 // считает новизну и публикует состояние/события.
 type Monitor struct {
-	st     *store.Store
-	kc     Searcher
-	n      Notifier
-	pub    Publisher
-	limits config.Limits
-	now    func() time.Time
+	st          *store.Store
+	kc          Searcher
+	n           Notifier
+	pub         Publisher
+	limits      config.Limits
+	now         func() time.Time
+	customClock bool
 
 	mu        sync.Mutex
 	lastRun   time.Time
@@ -375,6 +401,9 @@ func (m *Monitor) probeBreaker(ctx context.Context, rules []model.Rule, now time
 	}
 	if m.kc == nil {
 		m.registerBreakerFailure(ctx, now)
+		text := "rules: поисковый клиент не настроен"
+		m.setLastErrorText(text)
+		slog.Error("пробный запрос Kufar не удался", "error", text)
 		return nil
 	}
 	if _, err := m.kc.Search(ctx, req); err != nil {
@@ -450,8 +479,27 @@ func (m *Monitor) breakerFailure(now time.Time) bool {
 	return true
 }
 
+func (m *Monitor) breakerNow(fallback time.Time) time.Time {
+	if m != nil && m.customClock && m.now != nil {
+		if current := m.now(); !current.IsZero() {
+			return current
+		}
+	}
+	if fallback.IsZero() {
+		return time.Now()
+	}
+	// Без внедрённых часов в тестах используем переданный момент, чтобы
+	// детерминированно проверять cooldown; в production RunOnce передаёт now.
+	if m != nil && !m.customClock {
+		if m.now != nil {
+			return m.now()
+		}
+	}
+	return fallback
+}
+
 func (m *Monitor) registerBreakerFailure(ctx context.Context, now time.Time) {
-	if m.breakerFailure(now) {
+	if m.breakerFailure(m.breakerNow(now)) {
 		m.notifyAdmins(ctx, breakerOutageText)
 	}
 }
@@ -488,6 +536,16 @@ func (m *Monitor) notifyAdmins(ctx context.Context, text string) {
 }
 
 func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []kufar.Ad, now time.Time) {
+	if fresh, ok, err := m.st.GetRule(rule.ID); err != nil {
+		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))
+		slog.Error("не удалось перечитать правило", "rule_id", rule.ID, "error", err)
+		return
+	} else if !ok || !fresh.Enabled || fresh.UpdatedAt.After(rule.UpdatedAt) {
+		// Правило удалено, выключено или изменено параллельно — не шлём
+		// уведомления и не публикуем устаревшее состояние.
+		return
+	}
+
 	seenIDs, err := m.st.SeenIDs(rule.ID)
 	if err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))
@@ -500,12 +558,10 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 	// повторяются в следующем цикле.
 	seenAds := make([]model.SeenAd, 0, len(matched))
 	newAds := make([]kufar.Ad, 0)
-	newSeenAds := make([]model.SeenAd, 0)
 	for _, ad := range matched {
 		entry := model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime}
 		if !seenIDs[ad.ID] && !ad.ListTime.Before(rule.BaselineAt) {
 			newAds = append(newAds, ad)
-			newSeenAds = append(newSeenAds, entry)
 			continue
 		}
 		seenAds = append(seenAds, entry)
@@ -518,42 +574,62 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 	}
 
 	postErrorText := ""
+	var deliveredAds []kufar.Ad
 	if len(newAds) > 0 {
 		if m.n != nil {
-			if err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, newAds); err != nil {
+			err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, newAds)
+			if err != nil {
 				postErrorText = monitorErrorText(err, []model.Rule{rule})
+				var partial *PartialNotifyError
+				if errors.As(err, &partial) {
+					deliveredAds = filterAdsByIDs(newAds, partial.Delivered)
+				}
 				m.setLastErrorText(postErrorText)
 				slog.Error("не удалось отправить уведомление о новых лотах",
 					"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", postErrorText)
-			} else if err := m.st.MarkSeen(rule.ID, newSeenAds, now); err != nil {
-				postErrorText = monitorErrorText(err, []model.Rule{rule})
-				m.setLastErrorText(postErrorText)
-				slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
+			} else {
+				deliveredAds = newAds
 			}
-		} else if err := m.st.MarkSeen(rule.ID, newSeenAds, now); err != nil {
-			postErrorText = monitorErrorText(err, []model.Rule{rule})
-			m.setLastErrorText(postErrorText)
-			slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
+		} else {
+			deliveredAds = newAds
 		}
 	}
 
-	state := buildRuleState(rule, matched, len(newAds) > 0, now)
+	// В seen попадают только реально доставленные новые лоты. При частичной
+	// доставке оставшиеся остаются новыми и повторяются в следующем цикле;
+	// уже доставленные не дублируются.
+	var publishedNewAds []kufar.Ad
+	if len(deliveredAds) > 0 {
+		deliveredSeenAds := make([]model.SeenAd, 0, len(deliveredAds))
+		for _, ad := range deliveredAds {
+			deliveredSeenAds = append(deliveredSeenAds, model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime})
+		}
+		if err := m.st.MarkSeen(rule.ID, deliveredSeenAds, now); err != nil {
+			postErrorText = monitorErrorText(err, []model.Rule{rule})
+			m.setLastErrorText(postErrorText)
+			slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
+		} else {
+			publishedNewAds = deliveredAds
+		}
+	}
+
+	state := buildRuleState(rule, matched, len(publishedNewAds) > 0, now)
 	if m.pub != nil {
 		m.pub.PublishRuleState(rule, state)
-		for _, ad := range newAds {
+		for _, ad := range publishedNewAds {
 			m.pub.PublishNewAd(rule, ad)
 		}
 	}
 
 	var lastNew *time.Time
-	if len(newAds) > 0 {
+	if len(publishedNewAds) > 0 {
 		t := now
 		lastNew = &t
 	}
 	if err := m.st.RecordPollSuccess(rule.ID, now, lastNew); err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))
 		slog.Error("не удалось записать успешный опрос", "rule_id", rule.ID, "error", err)
-	} else if rule.ConsecutiveFailures > 0 {
+	} else if rule.ConsecutiveFailures >= 3 {
 		m.notifyOwnerProblem(ctx, rule.OwnerID, ownerPollRecoveredText)
 	}
 	// Ошибку доставки уведомления фиксируем в last_error после успешного
@@ -622,8 +698,40 @@ func buildRuleState(rule model.Rule, ads []kufar.Ad, hadNew bool, now time.Time)
 	return state
 }
 
+// filterAdsByIDs оставляет объявления с указанными ID в исходном порядке.
+func filterAdsByIDs(ads []kufar.Ad, ids []int64) []kufar.Ad {
+	if len(ads) == 0 || len(ids) == 0 {
+		return nil
+	}
+	wanted := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	out := make([]kufar.Ad, 0, len(ids))
+	for _, ad := range ads {
+		if wanted[ad.ID] {
+			out = append(out, ad)
+		}
+	}
+	return out
+}
+
+// isDigitsOnly сообщает, состоит ли строка только из цифр (например, «500»).
+func isDigitsOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
+}
+
 // monitorErrorText убирает пользовательские фразы правил из текста ошибки,
-// чтобы логи и last_error не содержали пользовательский ввод.
+// чтобы логи и last_error не содержали пользовательский ввод. Чисто цифровые
+// короткие фразы не заменяются, чтобы не портить HTTP-коды вроде «HTTP 500».
 func monitorErrorText(err error, rules []model.Rule) string {
 	if err == nil {
 		return ""
@@ -632,7 +740,7 @@ func monitorErrorText(err error, rules []model.Rule) string {
 	for _, rule := range rules {
 		for _, query := range rule.Queries {
 			query = strings.TrimSpace(query)
-			if query == "" {
+			if query == "" || isDigitsOnly(query) {
 				continue
 			}
 			text = strings.ReplaceAll(text, query, "[фраза скрыта]")
@@ -647,13 +755,16 @@ func (m *Monitor) pruneSeenOnce(now time.Time) {
 		m.mu.Unlock()
 		return
 	}
-	m.lastPrune = now
 	m.mu.Unlock()
 
 	if _, err := m.st.PruneSeen(now.Add(-seenRetention)); err != nil {
 		m.setLastErrorText(err.Error())
 		slog.Error("не удалось очистить старые seen", "error", err)
+		return
 	}
+	m.mu.Lock()
+	m.lastPrune = now
+	m.mu.Unlock()
 }
 
 func (m *Monitor) setLastRun(now time.Time) {

@@ -124,6 +124,11 @@ func (s *Service) CreateRule(ctx context.Context, ownerID int64, r model.Rule) (
 	r.ID = 0
 	r.OwnerID = ownerID
 	r.BaselineAt = now
+	r.LastPollAt = nil
+	r.LastSuccessAt = nil
+	r.LastNewAt = nil
+	r.LastError = ""
+	r.ConsecutiveFailures = 0
 	r.CreatedAt = now
 	r.UpdatedAt = now
 	id, err := s.st.CreateRule(r)
@@ -259,7 +264,7 @@ func (s *Service) Show(ctx context.Context, ownerID, ruleID int64) ([]kufar.Ad, 
 			req := BuildSearchRequest(rule, query, showSortOrder, cursor)
 			resp, err := s.kc.Search(ctx, req)
 			if err != nil {
-				return nil, fmt.Errorf("rules: поиск по фразе %q: %w", query, err)
+				return nil, fmt.Errorf("rules: поиск: %w", err)
 			}
 			for _, ad := range resp.Ads {
 				if seen[ad.ID] {

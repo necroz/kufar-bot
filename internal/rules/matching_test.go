@@ -15,6 +15,18 @@ func TestNormalizeText(t *testing.T) {
 	}
 }
 
+func TestMatchKeywordNFCNormalization(t *testing.T) {
+	// Разложенная кириллица «и + комбинируемая кратка» должна совпадать с «й».
+	decomposed := "роутер и\u0306"
+	if !MatchKeyword(decomposed, "й") {
+		t.Fatal("ожидалось совпадение после NFC-нормализации текста")
+	}
+	decomposedKeyword := "и\u0306"
+	if !MatchKeyword("й", decomposedKeyword) {
+		t.Fatal("ожидалось совпадение после NFC-нормализации ключевого слова")
+	}
+}
+
 func TestMatchKeywordBoundariesAndLiterals(t *testing.T) {
 	cases := []struct {
 		name    string

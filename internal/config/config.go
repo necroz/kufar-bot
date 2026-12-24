@@ -213,7 +213,7 @@ func parseIDList(name, raw string) (map[int64]bool, error) {
 			continue
 		}
 		id, err := strconv.ParseInt(part, 10, 64)
-		if err != nil {
+		if err != nil || id <= 0 {
 			return nil, fmt.Errorf("%s: некорректный числовой Telegram ID", name)
 		}
 		result[id] = true

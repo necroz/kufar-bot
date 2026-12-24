@@ -418,8 +418,13 @@ func TestNotifyPhotoFallbackAndBlocked(t *testing.T) {
 		rule := model.Rule{ID: 5, OwnerID: owner, Name: "Правило"}
 		ads := []kufar.Ad{notifierAd(1, "Первый"), notifierAd(2, "Второй"), notifierAd(3, "Третий")}
 
-		if err := bot.NotifyNewAds(context.Background(), owner, rule, ads); err != nil {
-			t.Fatalf("NotifyNewAds: %v", err)
+		err := bot.NotifyNewAds(context.Background(), owner, rule, ads)
+		if !errors.Is(err, ErrBotBlocked) {
+			t.Fatalf("NotifyNewAds: ошибка=%v, ожидалось ErrBotBlocked", err)
+		}
+		var partial *rules.PartialNotifyError
+		if !errors.As(err, &partial) || len(partial.Delivered) != 0 {
+			t.Fatalf("ожидался PartialNotifyError без доставленных лотов, получено %#v", err)
 		}
 		gotMsgs, gotPhotos := tg.calls()
 		if gotPhotos != 1 {

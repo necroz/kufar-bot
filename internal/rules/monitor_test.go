@@ -945,8 +945,8 @@ func TestMonitorNotificationErrorDoesNotAbortCycle(t *testing.T) {
 	if states := pub.States(); len(states) != 2 {
 		t.Fatalf("PublishRuleState вызван %d раз, ожидалось 2", len(states))
 	}
-	if events := pub.NewAds(); len(events) != 2 {
-		t.Fatalf("PublishNewAd вызван %d раз, ожидалось 2", len(events))
+	if events := pub.NewAds(); len(events) != 0 {
+		t.Fatalf("PublishNewAd вызван %d раз, ожидалось 0: недоставленные лоты не публикуются", len(events))
 	}
 	for _, r := range []model.Rule{ruleA, ruleB} {
 		seen, err := st.SeenIDs(r.ID)

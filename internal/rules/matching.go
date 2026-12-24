@@ -6,14 +6,16 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
+
 	"kufar-bot/internal/kufar"
 	"kufar-bot/internal/model"
 )
 
-// NormalizeText приводит текст к нижнему регистру, обрезает края и
-// схлопывает последовательности пробельных символов в один пробел.
+// NormalizeText приводит текст к Unicode NFC, нижнему регистру, обрезает края
+// и схлопывает последовательности пробельных символов в один пробел.
 func NormalizeText(s string) string {
-	lower := strings.ToLower(strings.TrimSpace(s))
+	lower := strings.ToLower(norm.NFC.String(strings.TrimSpace(s)))
 	var b strings.Builder
 	b.Grow(len(lower))
 	space := false

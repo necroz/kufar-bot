@@ -33,7 +33,7 @@ func (b *Bot) handleAdminCommand(ctx context.Context, m *tgbotapi.Message, args 
 	case "unblock":
 		return b.handleAdminSetBlocked(m.Chat.ID, fields, false)
 	default:
-		return b.sendText(m.Chat.ID, "Неизвестная команда. Используйте /admin, /admin users [offset], /admin block <id>, /admin unblock <id>.", nil)
+		return b.sendText(m.Chat.ID, "Неизвестная команда. Используйте /admin, /admin users [offset], /admin block &lt;id&gt;, /admin unblock &lt;id&gt;.", nil)
 	}
 }
 
@@ -130,7 +130,7 @@ func (b *Bot) handleAdminSetBlocked(chatID int64, fields []string, blocked bool)
 		if !blocked {
 			action = "unblock"
 		}
-		return b.sendText(chatID, fmt.Sprintf("Использование: /admin %s <telegram_id>", action), nil)
+		return b.sendText(chatID, fmt.Sprintf("Использование: /admin %s &lt;telegram_id&gt;", action), nil)
 	}
 	targetID, err := strconv.ParseInt(fields[1], 10, 64)
 	if err != nil || targetID <= 0 {
