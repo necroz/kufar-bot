@@ -2,6 +2,7 @@ package kufar
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,6 +37,22 @@ func TestWithProxyURLRoutesRequestsThroughProxy(t *testing.T) {
 	}
 	if len(resp.Ads) == 0 {
 		t.Fatal("ответ через прокси не разобран")
+	}
+}
+
+func TestParseSearchResponseWithArrayParam(t *testing.T) {
+	payload := []byte(`{"ads":[{"ad_id":1,"subject":"Keenetic","price_byn":"30000","price_usd":"100","list_time":"2026-12-23T10:00:00Z","ad_link":"https://www.kufar.by/item/1","ad_parameters":[{"p":"region","v":"2","vl":["Гомельская область"]},{"p":"area","v":"5","vl":["Гомель"]},{"p":"condition","v":"1","vl":["Б/у"]}]}],"total":1}`)
+	var raw searchAPIResponse
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		t.Fatalf("JSON с vl-массивом не разобран: %v", err)
+	}
+	resp, err := parseSearchResponse(raw)
+	if err != nil || len(resp.Ads) != 1 {
+		t.Fatalf("parseSearchResponse: ads=%d err=%v", len(resp.Ads), err)
+	}
+	ad := resp.Ads[0]
+	if ad.Region != "Гомельская область" || ad.City != "Гомель" || ad.Condition != "Б/у" {
+		t.Fatalf("параметры vl-массива разобраны неверно: %+v", ad)
 	}
 }
 

@@ -240,7 +240,7 @@ type apiAd struct {
 type apiParam struct {
 	P  string     `json:"p"`
 	V  jsonString `json:"v"`
-	VL string     `json:"vl"`
+	VL jsonString `json:"vl"`
 }
 
 type apiImage struct {
@@ -253,7 +253,8 @@ type apiImage struct {
 // jsonString принимает строку или число из JSON и приводит к строке.
 type jsonString string
 
-// UnmarshalJSON реализует разбор строк, чисел, булевых значений и null.
+// UnmarshalJSON реализует разбор строк, чисел, булевых значений, null и
+// массивов простых значений (некоторые параметры Kufar приходят списком).
 func (s *jsonString) UnmarshalJSON(data []byte) error {
 	trimmed := strings.TrimSpace(string(data))
 	if trimmed == "" || trimmed == "null" {
@@ -268,13 +269,29 @@ func (s *jsonString) UnmarshalJSON(data []byte) error {
 		*s = jsonString(value)
 		return nil
 	}
+	if trimmed[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(data, &items); err == nil {
+			parts := make([]string, 0, len(items))
+			for _, item := range items {
+				var str string
+				if json.Unmarshal(item, &str) == nil {
+					parts = append(parts, str)
+				} else {
+					parts = append(parts, strings.TrimSpace(string(item)))
+				}
+			}
+			*s = jsonString(strings.Join(parts, ", "))
+			return nil
+		}
+	}
 	*s = jsonString(trimmed)
 	return nil
 }
 
 func (p apiParam) value() string {
 	if p.VL != "" {
-		return p.VL
+		return string(p.VL)
 	}
 	return string(p.V)
 }
