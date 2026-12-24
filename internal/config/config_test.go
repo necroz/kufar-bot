@@ -20,7 +20,7 @@ func TestLoadValidOpen(t *testing.T) {
 	if cfg.AccessMode != "open" || !cfg.AdminIDs[42] {
 		t.Fatal("bad access")
 	}
-	if cfg.Limits.MaxRulesPerUser != 3 || cfg.Limits.DefaultIntervalSeconds != 3600 ||
+	if cfg.Limits.MaxRulesPerUser != 3 || cfg.Limits.DefaultIntervalSeconds != 7200 ||
 		cfg.Limits.MinIntervalSeconds != 1800 ||
 		cfg.Limits.KufarMinRequestInterval != 400*time.Millisecond {
 		t.Fatal("bad defaults")
@@ -93,7 +93,7 @@ func TestLoadDefaultsClosed(t *testing.T) {
 		t.Fatalf("LOG_LEVEL по умолчанию = %q, ожидалось info", cfg.LogLevel)
 	}
 	limits := cfg.Limits
-	if limits.DefaultIntervalSeconds != 3600 || limits.MinIntervalSeconds != 1800 ||
+	if limits.DefaultIntervalSeconds != 7200 || limits.MinIntervalSeconds != 1800 ||
 		limits.MaxQueriesPerRule != 3 || limits.MaxKeywordsPerList != 20 || limits.MaxKeywordLength != 50 ||
 		limits.MaxQueryLength != 100 || limits.MaxNameLength != 64 ||
 		limits.MaxPagesPerQuery != 2 || limits.MaxNewNotificationsPerRuleCycle != 5 {

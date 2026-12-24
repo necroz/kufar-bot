@@ -50,8 +50,8 @@ const (
 	// maxNewNotificationsPerCycle ограничивает число отдельных карточек за цикл.
 	maxNewNotificationsPerCycle = 5
 	defaultMinRequestInterval   = 400 * time.Millisecond
-	// Интервалы опроса: минимум 30 минут, по умолчанию 1 час, максимум 6 часов.
-	defaultDefaultIntervalSeconds = 3600
+	// Интервалы опроса: минимум 30 минут, по умолчанию 2 часа, максимум 6 часов.
+	defaultDefaultIntervalSeconds = 7200
 	defaultMinIntervalSeconds     = 1800
 	minAllowedIntervalSeconds     = 1800
 	maxAllowedIntervalSeconds     = 6 * 3600

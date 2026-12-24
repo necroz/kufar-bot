@@ -109,8 +109,8 @@ Assistant через MQTT, чтобы правила владельца были
     области, 2 по Гомелю.
 - **Квоты и лимиты по умолчанию** (настраиваются через env):
   - `MAX_RULES_PER_USER=3` активных/всего правил на пользователя;
-  - `DEFAULT_RULE_INTERVAL_SECONDS=3600`, `MIN_RULE_INTERVAL_SECONDS=1800`,
-    максимум 21600 (30 минут – 6 часов);
+  - `DEFAULT_RULE_INTERVAL_SECONDS=7200`, `MIN_RULE_INTERVAL_SECONDS=1800`,
+    максимум 21600 (30 минут – 6 часов; по умолчанию 2 часа);
   - `MAX_QUERIES_PER_RULE=3`;
   - `MAX_KEYWORDS_PER_LIST=20`, `MAX_KEYWORD_LENGTH=50`,
     `MAX_QUERY_LENGTH=100`, `MAX_NAME_LENGTH=64`;
@@ -157,7 +157,7 @@ Assistant через MQTT, чтобы правила владельца были
 | `condition` | `""`, `used` (`cnd=1`), `new` (`cnd=2`) |
 | `seller` | `""`, `private` (`cmp=0`), `company` (`cmp=1`) |
 | `photo_only`, `kufar_delivery`, `exchange` | Флаги `oph=1`, `dle=1`, `pse=1` |
-| `interval_seconds` | Период фоновой проверки; по умолчанию 3600, допустимо 1800–21600 (30 минут – 6 часов) |
+| `interval_seconds` | Период фоновой проверки; по умолчанию 7200, допустимо 1800–21600 (30 минут – 6 часов) |
 | `enabled` | Пауза/активность правила |
 | `baseline_at` | Время создания/последнего изменения фильтров; лоты с `list_time` раньше не уведомляют |
 | `last_poll_at`, `last_success_at`, `last_new_at`, `last_error`, `consecutive_failures` | Служебное состояние для `/status`, HA и backoff |
@@ -429,7 +429,7 @@ SQLite, файл `/data/kufar-bot.db`, WAL, `busy_timeout`. Минимальны
 - `DATABASE_PATH` — по умолчанию `/data/kufar-bot.db`.
 - `LOG_LEVEL` — `info` по умолчанию.
 - Квоты и лимиты (значения по умолчанию из раздела 4):
-  `MAX_RULES_PER_USER=3`, `DEFAULT_RULE_INTERVAL_SECONDS=3600`,
+  `MAX_RULES_PER_USER=3`, `DEFAULT_RULE_INTERVAL_SECONDS=7200`,
   `MIN_RULE_INTERVAL_SECONDS=1800`, `MAX_QUERIES_PER_RULE=3`,
   `MAX_KEYWORDS_PER_LIST=20`, `MAX_KEYWORD_LENGTH=50`,
   `MAX_QUERY_LENGTH=100`, `MAX_NAME_LENGTH=64`,

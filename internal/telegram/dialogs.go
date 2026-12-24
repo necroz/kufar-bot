@@ -1835,9 +1835,9 @@ func (b *Bot) sendIntervalPrompt(chatID int64) error {
 	maxLabel := formatIntervalDuration(maxRuleIntervalSeconds)
 	return b.sendText(chatID,
 		fmt.Sprintf("<b>Шаг 6/6 — Интервал фоновой проверки.</b>\n\n"+
-			"Минимум %s, максимум %s. Выберите кнопкой или введите свой: <code>30м</code>, <code>1ч</code>, <code>2ч</code>, <code>6ч</code>.\n"+
+			"Минимум %s, максимум %s; по умолчанию %s. Выберите кнопкой или введите свой: <code>30м</code>, <code>1ч</code>, <code>2ч</code>, <code>6ч</code>.\n"+
 			"Чем реже проверка, тем меньше нагрузки на Kufar; для отслеживания новых объявлений обычно достаточно 1–6 часов.",
-			minLabel, maxLabel),
+			minLabel, maxLabel, formatIntervalDuration(lim.DefaultIntervalSeconds)),
 		intervalKeyboard(lim))
 }
 
