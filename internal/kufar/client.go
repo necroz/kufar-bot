@@ -223,6 +223,7 @@ type apiPage struct {
 }
 
 type apiAd struct {
+	AccountID    jsonString `json:"account_id"`
 	AdID         int64      `json:"ad_id"`
 	Subject      string     `json:"subject"`
 	Body         *string    `json:"body"`
@@ -309,7 +310,7 @@ func parseSearchResponse(payload searchAPIResponse) (SearchResponse, error) {
 	}
 	for _, raw := range payload.Ads {
 		ad := Ad{
-			ID:           raw.AdID,
+			ID: raw.AdID, AccountID: strings.TrimSpace(string(raw.AccountID)),
 			Subject:      raw.Subject,
 			PriceKopecks: parsePrice(string(raw.PriceBYN)),
 			PriceUSD:     parsePrice(string(raw.PriceUSD)),

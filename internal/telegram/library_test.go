@@ -28,3 +28,27 @@ func TestFavoriteOwnerAndRemoval(t *testing.T) {
 		t.Fatal("not removed")
 	}
 }
+
+func TestBlockSellerByAccount(t *testing.T) {
+	env := newRuleTestEnv(t, &fakeSearcher{ads: []kufar.Ad{{ID: 7, AccountID: "abc", Subject: "first"}, {ID: 8, AccountID: "abc", Subject: "second"}, {ID: 9, Subject: "other"}}})
+	mustUser(t, env.store, 10, "a", *env.clock)
+	mustCreateRule(t, env, 10, model.Rule{Name: "X", Queries: []string{"test"}, Enabled: true})
+	env.send(t, 10, "a", "/show 1")
+	env.callback(t, 20, "hide:7", 1)
+	env.callback(t, 10, "hide:7", 1)
+	env.callback(t, 20, "restore:1", 2)
+	env.send(t, 10, "a", "/show 1")
+	text := env.tg.lastSent().text
+	if strings.Contains(text, "second") || strings.Contains(text, "first") || !strings.Contains(text, "other") {
+		t.Fatal(text)
+	}
+	env.send(t, 10, "a", "/blocked")
+	if !strings.Contains(env.tg.lastSent().text, "first") {
+		t.Fatal("missing seller")
+	}
+	env.callback(t, 10, "restore:1", 2)
+	env.send(t, 10, "a", "/show 1")
+	if !strings.Contains(env.tg.lastSent().text, "second") {
+		t.Fatal("still blocked")
+	}
+}

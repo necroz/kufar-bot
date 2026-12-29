@@ -138,7 +138,7 @@ func (s *Store) migrate() error {
 	if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM meta WHERE key='schema_version'),1)").Scan(&version); err != nil {
 		return err
 	}
-	migrations := []string{schemaV2, schemaV3, schemaV4}
+	migrations := []string{schemaV2, schemaV3, schemaV4, schemaV5}
 	if version < 1 || version > len(migrations)+1 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}

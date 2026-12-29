@@ -280,6 +280,8 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 		return b.handleShowCommand(ctx, m, args)
 	case "drop":
 		return b.handleDropCommand(ctx, m.From.ID, args)
+	case "blocked":
+		return b.sendSellers(m.From.ID, 0)
 	case "favorites":
 		return b.sendFavorites(m.From.ID, 0)
 	case "history":

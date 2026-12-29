@@ -292,6 +292,10 @@ func (s *Service) Show(ctx context.Context, ownerID, ruleID int64) ([]kufar.Ad, 
 		}
 	}
 
+	matched, err = visibleAds(s.st, ownerID, matched)
+	if err != nil {
+		return nil, err
+	}
 	sort.SliceStable(matched, func(i, j int) bool {
 		if matched[i].PriceKopecks == matched[j].PriceKopecks {
 			return matched[i].ID < matched[j].ID

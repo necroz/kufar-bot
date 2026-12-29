@@ -540,6 +540,11 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		return
 	}
 
+	matched, err := visibleAds(m.st, rule.OwnerID, matched)
+	if err != nil {
+		m.setLastError(err)
+		return
+	}
 	prices, err := m.st.SeenPrices(rule.ID)
 	if err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))

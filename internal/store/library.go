@@ -31,10 +31,10 @@ func (s *Store) RememberAds(owner int64, ads []kufar.Ad, now time.Time) error {
 		if a.ID <= 0 {
 			continue
 		}
-		_, err = tx.Exec(`INSERT INTO library(owner_id,ad_id,title,url,price,updated)
- SELECT telegram_id,?,?,?,?,? FROM users WHERE telegram_id=?
+		_, err = tx.Exec(`INSERT INTO library(owner_id,ad_id,title,url,price,updated,seller)
+ SELECT telegram_id,?,?,?,?,?,? FROM users WHERE telegram_id=?
  ON CONFLICT(owner_id,ad_id) DO UPDATE SET title=excluded.title,url=excluded.url,
- price=excluded.price,updated=excluded.updated`, a.ID, a.Subject, a.URL, a.PriceKopecks, formatTime(now), owner)
+ price=excluded.price,updated=excluded.updated,seller=excluded.seller`, a.ID, a.Subject, a.URL, a.PriceKopecks, formatTime(now), a.AccountID, owner)
 		if err != nil {
 			return err
 		}
