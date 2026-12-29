@@ -280,6 +280,8 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 		return b.handleShowCommand(ctx, m, args)
 	case "drop":
 		return b.handleDropCommand(ctx, m.From.ID, args)
+	case "favorites":
+		return b.sendFavorites(m.From.ID, 0)
 	case "history":
 		id, ok := ParseCallbackRuleID("id:"+strings.TrimSpace(args), "id:")
 		if !ok {
@@ -316,6 +318,9 @@ func (b *Bot) dispatchCallback(ctx context.Context, q *tgbotapi.CallbackQuery, u
 		return b.handleDeleteMeAnswer(ctx, q, true)
 	case cbDeleteMeNo:
 		return b.handleDeleteMeAnswer(ctx, q, false)
+	}
+	if handled, err := b.libraryCallback(q); handled || err != nil {
+		return err
 	}
 	if handled, err := b.handleMenuCallback(ctx, q, user); err != nil || handled {
 		return err

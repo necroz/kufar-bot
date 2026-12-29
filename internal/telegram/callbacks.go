@@ -183,11 +183,7 @@ func (b *Bot) handleRuleShowCallback(ctx context.Context, q *tgbotapi.CallbackQu
 	if err := b.tg.AnswerCallback(q.ID, "Готово"); err != nil {
 		return err
 	}
-	chatID := ownerID
-	if q.Message != nil && q.Message.Chat != nil {
-		chatID = q.Message.Chat.ID
-	}
-	return b.sendText(chatID, formatAdsList(rule, ads), nil)
+	return b.sendSearchResults(ownerID, rule, ads)
 }
 
 func (b *Bot) handleRuleToggleCallback(ctx context.Context, q *tgbotapi.CallbackQuery, ownerID, ruleID int64, enabled bool) error {

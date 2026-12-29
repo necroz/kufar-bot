@@ -97,7 +97,7 @@ func (b *Bot) handleShowCommand(ctx context.Context, m *tgbotapi.Message, args s
 		}
 		return err
 	}
-	return b.sendText(m.Chat.ID, formatAdsList(rule, ads), nil)
+	return b.sendSearchResults(m.From.ID, rule, ads)
 }
 
 // showRule сначала проверяет владение через GetRule и только затем вызывает

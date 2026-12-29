@@ -138,19 +138,16 @@ func (s *Store) migrate() error {
 	if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM meta WHERE key='schema_version'),1)").Scan(&version); err != nil {
 		return err
 	}
-	if version < 1 || version > 3 {
+	migrations := []string{schemaV2, schemaV3, schemaV4}
+	if version < 1 || version > len(migrations)+1 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
-	if version < 2 {
-		if _, err := tx.Exec(schemaV2); err != nil {
-			return fmt.Errorf("apply history schema: %w", err)
+	for _, sqlText := range migrations[version-1:] {
+		version++
+		if _, err := tx.Exec(sqlText); err != nil {
+			return fmt.Errorf("apply schema v%d: %w", version, err)
 		}
-	}
-	if version < 3 {
-		if _, err := tx.Exec(schemaV3); err != nil {
-			return fmt.Errorf("apply price alerts schema: %w", err)
-		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','3')`); err != nil {
+		if _, err := tx.Exec("INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version',?)", version); err != nil {
 			return err
 		}
 	}
@@ -722,6 +719,9 @@ func (s *Store) PruneSeen(olderThan time.Time) (int64, error) {
 	}
 	defer tx.Rollback()
 	cutoff := formatTime(olderThan)
+	if _, err := tx.Exec("DELETE FROM library WHERE favorite=0 AND updated<?", cutoff); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec("DELETE FROM deliveries WHERE sent_at < ?", cutoff); err != nil {
 		return 0, err
 	}

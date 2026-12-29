@@ -19,6 +19,7 @@ const (
 // menuKeyboard — inline-меню главных действий бота.
 func menuKeyboard() *tgbotapi.InlineKeyboardMarkup {
 	markup := tgbotapi.NewInlineKeyboardMarkup(
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("⭐ Избранное", "menu:favorites")),
 		tgbotapi.NewInlineKeyboardRow(
 			tgbotapi.NewInlineKeyboardButtonData("➕ Добавить поиск", cbMenuAdd),
 			tgbotapi.NewInlineKeyboardButtonData("📋 Мои поиски", cbMenuList),
@@ -44,6 +45,7 @@ const helpText = `<b>Kufar-бот — помощь</b>
 /add — создать правило
 /add &lt;ссылка Kufar&gt; — импортировать готовую ссылку поиска
 /list — мои правила
+/favorites — избранное
 /drop &lt;id&gt; — уведомления о снижении цены. Примеры: /drop 7 5%, /drop 7 10 BYN, /drop 7 off
 /history &lt;id&gt; — история уведомлений за 90 дней
 /show &lt;id&gt; — показать подходящие лоты прямо сейчас
@@ -84,6 +86,11 @@ func (b *Bot) handleMenuCallback(ctx context.Context, q *tgbotapi.CallbackQuery,
 	ownerID := callbackOwnerID(q, user)
 	chatID := callbackChatID(q, ownerID)
 	switch q.Data {
+	case "menu:favorites":
+		if err := b.tg.AnswerCallback(q.ID, ""); err != nil {
+			return true, err
+		}
+		return true, b.sendFavorites(ownerID, 0)
 	case cbMenuAdd:
 		if err := b.tg.AnswerCallback(q.ID, "Создаём правило"); err != nil {
 			return true, err

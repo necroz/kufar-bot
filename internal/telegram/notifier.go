@@ -137,6 +137,11 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 		return nil
 	}
 
+	if b.store != nil {
+		if err := b.store.RememberAds(ownerID, ads, b.now()); err != nil {
+			return err
+		}
+	}
 	maxCards := maxNewAdCards
 	if b.cfg.Limits.MaxNewNotificationsPerRuleCycle > 0 {
 		maxCards = b.cfg.Limits.MaxNewNotificationsPerRuleCycle
@@ -260,6 +265,9 @@ func (b *Bot) NotifyAdmins(ctx context.Context, text string) error {
 func (b *Bot) notifyAdCard(ctx context.Context, ownerID int64, ad kufar.Ad) error {
 	caption := formatAdCard(ad)
 	markup := adCardMarkup(ad.URL)
+	if ad.ID > 0 && markup != nil {
+		markup.InlineKeyboard = append(markup.InlineKeyboard, adActions(ad, "В избранное"))
+	}
 	photoURL := firstAdImage(ad.Images)
 
 	if photoURL != "" {
