@@ -27,7 +27,13 @@ func (b *Bot) sendSearchResults(owner int64, r model.Rule, ads []kufar.Ad) error
 	if err := b.store.RememberAds(owner, ads, b.now()); err != nil {
 		return err
 	}
-	return b.sendText(owner, formatAdsList(r, ads), listActions(ads, 0))
+	keys := listActions(ads, 0)
+	if keys == nil {
+		keys = backKeyboard()
+	} else {
+		keys.InlineKeyboard = append(keys.InlineKeyboard, homeRow())
+	}
+	return b.sendText(owner, formatAdsList(r, ads), keys)
 }
 
 func listActions(ads []kufar.Ad, offset int) *tgbotapi.InlineKeyboardMarkup {
@@ -49,7 +55,7 @@ func (b *Bot) sendFavorites(owner, before int64) error {
 		return err
 	}
 	if len(ads) == 0 {
-		return b.sendText(owner, "В избранном пока нет объявлений. Нажмите ⭐ под лотом или в /show.", nil)
+		return b.sendText(owner, "В избранном пока нет объявлений. Нажмите ⭐ под лотом или в /show.", backKeyboard())
 	}
 	var sb strings.Builder
 	sb.WriteString("<b>⭐ Избранное</b>")
@@ -68,6 +74,7 @@ func (b *Bot) sendFavorites(owner, before int64) error {
 	if next > 0 {
 		keys.InlineKeyboard = append(keys.InlineKeyboard, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Дальше", fmt.Sprintf("favorites:%d", next))))
 	}
+	keys.InlineKeyboard = append(keys.InlineKeyboard, homeRow())
 	return b.sendText(owner, sb.String(), &keys)
 }
 
@@ -148,7 +155,8 @@ func (b *Bot) sendSellers(owner, before int64) error {
 		keys.InlineKeyboard = append(keys.InlineKeyboard, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(fmt.Sprintf("Вернуть продавца №%d", i), fmt.Sprintf("restore:%d", v.ID))))
 	}
 	if last == 0 {
-		return b.sendText(owner, "Скрытых продавцов на этой странице нет.", nil)
+		return b.sendText(owner, "Скрытых продавцов нет. Чтобы убрать лоты продавца из поиска, нажмите «Скрыть продавца» под объявлением.", backKeyboard())
 	}
+	keys.InlineKeyboard = append(keys.InlineKeyboard, homeRow())
 	return b.sendText(owner, sb.String(), &keys)
 }

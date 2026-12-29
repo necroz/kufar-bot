@@ -34,7 +34,7 @@ func (b *Bot) handleDeals(ctx context.Context, owner int64, args string) error {
 		return b.sendText(owner, "Не удалось получить объявления. Попробуйте позже.", nil)
 	}
 	if len(ads) == 0 {
-		return b.sendText(owner, "Пока нет лотов на 20% дешевле медианы или недостаточно похожих объявлений от разных продавцов.", nil)
+		return b.sendText(owner, "Пока нет лотов на 20% дешевле медианы или недостаточно похожих объявлений от разных продавцов.", backKeyboard())
 	}
 	return b.sendSearchResults(owner, r, ads)
 }

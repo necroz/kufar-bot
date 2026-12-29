@@ -36,15 +36,7 @@ func (b *Bot) handleStartCommand(m *tgbotapi.Message) error {
 			return err
 		}
 	}
-	return b.sendText(m.Chat.ID,
-		"Здравствуйте! Я помогу следить за объявлениями Kufar.\n\n"+
-			"• /add — создать правило поиска\n"+
-			"• /list — мои правила\n"+
-			"• /history &lt;id&gt; — история уведомлений\n"+
-			"• /show &lt;id&gt; — показать подходящие лоты сейчас\n"+
-			"• /help — пошаговая инструкция и все команды\n\n"+
-			"Выберите действие кнопками ниже или откройте /help.",
-		menuKeyboard())
+	return b.sendText(m.Chat.ID, "Здравствуйте! Я помогу следить за объявлениями Kufar. Подробная инструкция — /help.\n\n"+menuText, menuKeyboard())
 }
 
 // handleListCommand показывает только правила вызывающего пользователя.
@@ -162,7 +154,7 @@ func (b *Bot) sendStatus(ctx context.Context, chatID, ownerID int64) error {
 	}
 	if len(rulesList) == 0 {
 		sb.WriteString("\n\nПравил пока нет.")
-		return b.sendText(chatID, sb.String(), nil)
+		return b.sendText(chatID, sb.String(), backKeyboard())
 	}
 	sb.WriteString("\n\n<b>Ваши правила</b>")
 	for _, rule := range rulesList {
@@ -202,7 +194,7 @@ func (b *Bot) sendStatus(ctx context.Context, chatID, ownerID int64) error {
 			sb.WriteString(html.EscapeString(msg))
 		}
 	}
-	return b.sendText(chatID, sb.String(), nil)
+	return b.sendText(chatID, sb.String(), backKeyboard())
 }
 
 func (b *Bot) sendHistory(ctx context.Context, ownerID, ruleID, before int64) error {
@@ -229,10 +221,11 @@ func (b *Bot) sendHistory(ctx context.Context, ownerID, ruleID, before int64) er
 		}
 		fmt.Fprintf(&sb, "\n\n%s · %s\n%s", formatTime(item.SentAt), priceSummary(item.PreviousPriceKopecks, item.PriceKopecks), title)
 	}
-	var markup *tgbotapi.InlineKeyboardMarkup
+	markup := backKeyboard()
 	if next > 0 {
 		data := fmt.Sprintf("%s%d:before:%d", cbRuleHistory, ruleID, next)
 		keyboard := tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Показать более ранние", data)))
+		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, homeRow())
 		markup = &keyboard
 	}
 	return b.sendText(ownerID, sb.String(), markup)

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+
 	"kufar-bot/internal/store"
 )
 
@@ -25,7 +27,10 @@ func (b *Bot) quietCommand(owner int64, args string) error {
 		if err != nil {
 			return err
 		}
-		return b.sendText(owner, "Тихие часы: "+quietLabel(current)+".\n"+hint, nil)
+		k := tgbotapi.NewInlineKeyboardMarkup(
+			[]tgbotapi.InlineKeyboardButton{action("22:00 – 07:00", "menu:quiet:22:00 07:00"), action("23:00 – 08:00", "menu:quiet:23:00 08:00")},
+			[]tgbotapi.InlineKeyboardButton{action("Своё время", "menu:quiet:custom"), action("Выключить", "menu:quiet:off")}, homeRow())
+		return b.sendText(owner, "<b>🌙 Тихие часы</b>\nСейчас "+quietLabel(current)+".\n\nПоиск продолжится, а лоты пришлю после паузы. Выберите время по Минску.", &k)
 	case len(fields) == 1 && (strings.EqualFold(fields[0], "off") || fields[0] == "выкл"):
 	case len(fields) == 2:
 		start, err1 := time.Parse("15:04", fields[0])
@@ -41,5 +46,6 @@ func (b *Bot) quietCommand(owner int64, args string) error {
 	if err := b.store.SetQuiet(owner, q); err != nil {
 		return err
 	}
-	return b.sendText(owner, "Тихие часы: "+quietLabel(q)+". Накопленные объявления придут после окончания паузы.", nil)
+	b.takeDialog(owner, func(st *dialogState) bool { return st.mode == dialogModeQuiet })
+	return b.sendText(owner, "Тихие часы: "+quietLabel(q)+".", backKeyboard())
 }

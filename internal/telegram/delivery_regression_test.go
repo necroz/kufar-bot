@@ -62,7 +62,7 @@ func TestHistoryOwnershipAndCursor(t *testing.T) {
 	add(12)
 	env.callback(t, 10, more, 1)
 	second := env.tg.sentMessages()[1]
-	if !strings.Contains(second.text, "lot-1&gt;") || strings.Contains(second.text, "lot-2&gt;") || second.markup != nil {
+	if !strings.Contains(second.text, "lot-1&gt;") || strings.Contains(second.text, "lot-2&gt;") || second.markup == nil || len(second.markup.InlineKeyboard) != 1 || *second.markup.InlineKeyboard[0][0].CallbackData != cbHome {
 		t.Fatal(second.text)
 	}
 	env.send(t, 20, "bob", cmd)

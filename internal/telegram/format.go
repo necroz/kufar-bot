@@ -182,6 +182,7 @@ func ruleKeyboard(r model.Rule) *tgbotapi.InlineKeyboardMarkup {
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📉 Снижение цены", cbPriceDrop+id), tgbotapi.NewInlineKeyboardButtonData("🔥 Выгодные", "deals:"+id)),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("История уведомлений", cbRuleHistory+id)),
 	)
+	markup.InlineKeyboard = append(markup.InlineKeyboard, homeRow())
 	return &markup
 }
 

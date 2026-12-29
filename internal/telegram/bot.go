@@ -267,6 +267,12 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 		}
 		return nil
 	}
+	if args == "" {
+		switch cmd {
+		case "show", "history", "drop", "deals", "edit":
+			return b.chooseSearch(ctx, m.From.ID, cmd)
+		}
+	}
 	switch cmd {
 	case "start":
 		return b.handleStartCommand(m)

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+
 	"kufar-bot/internal/model"
 	"kufar-bot/internal/rules"
 )
@@ -69,7 +71,12 @@ func (b *Bot) promptDrop(ctx context.Context, owner, id int64) error {
 	}
 	b.setDialog(owner, &dialogState{mode: dialogModeDrop, ruleID: id})
 	text := fmt.Sprintf("<b>Снижение цены · %s</b>\nСейчас %s.\n\nСравниваю с ценой из последнего уведомления или первой известной ценой. Проверяю только лоты в текущей выдаче.\n\n%s", html.EscapeString(ruleDisplayName(rule)), dropLabel(rule.PriceDrop), dropHint)
-	return b.sendText(owner, text, nil)
+	prefix := fmt.Sprintf("menu:drop:%d:", id)
+	k := tgbotapi.NewInlineKeyboardMarkup(
+		[]tgbotapi.InlineKeyboardButton{action("5%", prefix+"5%"), action("10%", prefix+"10%"), action("20%", prefix+"20%")},
+		[]tgbotapi.InlineKeyboardButton{action("5 BYN", prefix+"5"), action("10 BYN", prefix+"10"), action("20 BYN", prefix+"20")},
+		[]tgbotapi.InlineKeyboardButton{action("Выключить", prefix+"off")}, homeRow())
+	return b.sendText(owner, text, &k)
 }
 
 func (b *Bot) saveDrop(ctx context.Context, owner, id int64, raw string) error {
