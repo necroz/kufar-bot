@@ -2,7 +2,6 @@ package rules
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -208,6 +207,10 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 	}
 	m.setLastRun(now)
 	m.pruneSeenOnce(now)
+	if err := m.flushPending(ctx, now); err != nil {
+		m.setLastError(err)
+		slog.Error("ошибка отложенной доставки", "error", err)
+	}
 
 	blocked, probe := m.breakerState(now)
 	if blocked {
@@ -581,55 +584,7 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		return
 	}
 
-	postErrorText := ""
-	var deliveredAds []kufar.Ad
-	if len(pending) > 0 {
-		if m.n != nil {
-			err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, pending)
-			if err != nil {
-				postErrorText = monitorErrorText(err, []model.Rule{rule})
-				var partial *PartialNotifyError
-				if errors.As(err, &partial) {
-					deliveredAds = filterAdsByIDs(pending, partial.Delivered)
-				}
-				m.setLastErrorText(postErrorText)
-				slog.Error("не удалось отправить уведомление о лотах",
-					"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", postErrorText)
-			} else {
-				deliveredAds = pending
-			}
-		} else {
-			deliveredAds = pending
-		}
-	}
-
-	// В seen попадают только реально доставленные новые лоты. При частичной
-	// доставке оставшиеся остаются новыми и повторяются в следующем цикле;
-	// уже доставленные не дублируются.
-	var publishedNewAds []kufar.Ad
-	if len(deliveredAds) > 0 {
-		deliveredSeenAds := make([]model.SeenAd, 0, len(deliveredAds))
-		for _, ad := range deliveredAds {
-			entry := model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime}
-			if m.n != nil {
-				entry.Delivery = &model.Delivery{Title: ad.Subject, URL: ad.URL, PriceKopecks: ad.PriceKopecks, PreviousPriceKopecks: ad.PreviousPriceKopecks}
-			}
-			deliveredSeenAds = append(deliveredSeenAds, entry)
-		}
-		if err := m.st.MarkSeen(rule.ID, deliveredSeenAds, now); err != nil {
-			postErrorText = monitorErrorText(err, []model.Rule{rule})
-			m.setLastErrorText(postErrorText)
-			slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
-		} else {
-			// Снижение цены не является новым лотом для MQTT и LastNewAt.
-			for _, ad := range deliveredAds {
-				if ad.PreviousPriceKopecks == 0 {
-					publishedNewAds = append(publishedNewAds, ad)
-				}
-			}
-		}
-	}
-
+	publishedNewAds, postErrorText := m.deliver(ctx, rule, pending, now)
 	state := buildRuleState(rule, matched, len(publishedNewAds) > 0, now)
 	if m.pub != nil {
 		if failure == "" {

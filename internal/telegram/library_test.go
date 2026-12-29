@@ -52,3 +52,18 @@ func TestBlockSellerByAccount(t *testing.T) {
 		t.Fatal("still blocked")
 	}
 }
+
+func TestQuietCommand(t *testing.T) {
+	env := newRuleTestEnv(t, nil)
+	env.send(t, 10, "alice", "/quiet 23:15 08:00")
+	env.send(t, 10, "alice", "/quiet 24:00 20:00")
+	env.send(t, 10, "alice", "/quiet")
+	if !strings.Contains(env.tg.lastSent().text, "23:15–08:00") {
+		t.Fatal(env.tg.lastSent().text)
+	}
+	env.send(t, 10, "alice", "/quiet off")
+	q, err := env.store.Quiet(10)
+	if err != nil || q.Start != q.End {
+		t.Fatal(q, err)
+	}
+}

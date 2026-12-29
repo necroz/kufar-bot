@@ -138,7 +138,7 @@ func (s *Store) migrate() error {
 	if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM meta WHERE key='schema_version'),1)").Scan(&version); err != nil {
 		return err
 	}
-	migrations := []string{schemaV2, schemaV3, schemaV4, schemaV5}
+	migrations := []string{schemaV2, schemaV3, schemaV4, schemaV5, schemaV6}
 	if version < 1 || version > len(migrations)+1 {
 		return fmt.Errorf("unsupported schema version %d", version)
 	}
@@ -550,6 +550,9 @@ func (s *Store) UpdateRuleCriteria(r model.Rule, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("update rule: %w", err)
 	}
+	if err := clearPending(tx, r.ID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM seen_ads WHERE rule_id = ?`, r.ID); err != nil {
 		return fmt.Errorf("clear seen_ads: %w", err)
 	}
@@ -694,6 +697,9 @@ func (s *Store) MarkSeen(ruleID int64, ads []model.SeenAd, now time.Time) error 
 	defer stmt.Close()
 	for _, ad := range ads {
 		if _, err := stmt.Exec(ruleID, ad.AdID, nowStr, formatTime(ad.ListedAt), max(ad.ReferencePrice, 0)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM pending_ads WHERE rule_id=? AND ad_id=?", ruleID, ad.AdID); err != nil {
 			return err
 		}
 		if d := ad.Delivery; d != nil {
