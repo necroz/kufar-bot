@@ -371,6 +371,9 @@ func formatAdCard(ad kufar.Ad) string {
 		} else {
 			fmt.Fprintf(&sb, "Цена: %s\n", formatPrice(ad.PriceKopecks))
 		}
+		if ad.DealMedian > 0 {
+			sb.WriteString(strings.TrimSpace(dealLabel(ad)) + "\n")
+		}
 		if location != "" {
 			fmt.Fprintf(&sb, "Где: %s\n", html.EscapeString(location))
 		}
@@ -432,7 +435,7 @@ func formatAdsDigest(rule model.Rule, ads []kufar.Ad, offset int) (string, int) 
 		} else {
 			item = escapedTitle
 		}
-		line := fmt.Sprintf("\n%d. %s — %s", offset+i+1, item, priceSummary(ad.PreviousPriceKopecks, ad.PriceKopecks))
+		line := fmt.Sprintf("\n%d. %s — %s", offset+i+1, item, priceSummary(ad.PreviousPriceKopecks, ad.PriceKopecks)) + dealLabel(ad)
 		lineLen := utf8.RuneCountInString(line)
 		if used+lineLen > maxDigestRunes {
 			break

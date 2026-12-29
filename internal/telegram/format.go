@@ -207,7 +207,7 @@ func formatAdsList(r model.Rule, ads []kufar.Ad) string {
 		} else {
 			sb.WriteString(escapedTitle)
 		}
-		fmt.Fprintf(&sb, " — %s", formatPrice(ad.PriceKopecks))
+		fmt.Fprintf(&sb, " — %s%s", formatPrice(ad.PriceKopecks), dealLabel(ad))
 		location := strings.TrimSpace(ad.City)
 		if location == "" {
 			location = strings.TrimSpace(ad.Region)

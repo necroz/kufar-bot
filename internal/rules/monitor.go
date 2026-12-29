@@ -548,6 +548,7 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		m.setLastError(err)
 		return
 	}
+	markDeals(matched)
 	prices, err := m.st.SeenPrices(rule.ID)
 	if err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))

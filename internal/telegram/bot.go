@@ -276,6 +276,8 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 		return b.sendMenu(m.Chat.ID)
 	case "list":
 		return b.handleListCommand(ctx, m)
+	case "deals":
+		return b.handleDeals(ctx, m.From.ID, args)
 	case "show":
 		return b.handleShowCommand(ctx, m, args)
 	case "drop":

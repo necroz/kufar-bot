@@ -255,6 +255,15 @@ func (s *Service) DeleteUser(ctx context.Context, ownerID int64) error {
 // (size 50, sort prc.a) на фразу, дедупликация по Ad.ID, фильтр Matches,
 // сортировка по цене и не больше maxShowResults результатов. Seen не меняется.
 func (s *Service) Show(ctx context.Context, ownerID, ruleID int64) ([]kufar.Ad, error) {
+	return s.search(ctx, ownerID, ruleID, false)
+}
+
+// Deals отбирает выгодные предложения до ограничения выдачи десятью лотами.
+func (s *Service) Deals(ctx context.Context, ownerID, ruleID int64) ([]kufar.Ad, error) {
+	return s.search(ctx, ownerID, ruleID, true)
+}
+
+func (s *Service) search(ctx context.Context, ownerID, ruleID int64, dealsOnly bool) ([]kufar.Ad, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -295,6 +304,16 @@ func (s *Service) Show(ctx context.Context, ownerID, ruleID int64) ([]kufar.Ad, 
 	matched, err = visibleAds(s.st, ownerID, matched)
 	if err != nil {
 		return nil, err
+	}
+	markDeals(matched)
+	if dealsOnly {
+		deals := matched[:0]
+		for _, ad := range matched {
+			if ad.DealMedian > 0 {
+				deals = append(deals, ad)
+			}
+		}
+		matched = deals
 	}
 	sort.SliceStable(matched, func(i, j int) bool {
 		if matched[i].PriceKopecks == matched[j].PriceKopecks {
