@@ -585,6 +585,22 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		return
 	}
 
+	// flushPending мог назначить повтор в этом же цикле. Обычный поиск
+	// не должен повторно отправить эти лоты или задерживать остальные.
+	if len(pending) > 0 {
+		waiting, err := m.st.WaitingRetries(rule.ID, now)
+		if err != nil {
+			m.setLastError(err)
+			return
+		}
+		ready := pending[:0]
+		for _, ad := range pending {
+			if !waiting[ad.ID] {
+				ready = append(ready, ad)
+			}
+		}
+		pending = ready
+	}
 	publishedNewAds, postErrorText := m.deliver(ctx, rule, pending, now)
 	state := buildRuleState(rule, matched, len(publishedNewAds) > 0, now)
 	if m.pub != nil {

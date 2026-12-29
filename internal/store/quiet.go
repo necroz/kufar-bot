@@ -125,3 +125,21 @@ func clearPending(tx *sql.Tx, ruleID int64) error {
 	_, err := tx.Exec("DELETE FROM pending_ads WHERE rule_id=?", ruleID)
 	return err
 }
+
+// WaitingRetries возвращает объявления, для которых ещё не наступил срок повтора.
+func (s *Store) WaitingRetries(ruleID int64, now time.Time) (map[int64]bool, error) {
+	rows, err := s.db.Query("SELECT ad_id FROM pending_ads WHERE rule_id=? AND retry_at>?", ruleID, formatTime(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	waiting := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		waiting[id] = true
+	}
+	return waiting, rows.Err()
+}
