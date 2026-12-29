@@ -24,6 +24,9 @@ type SearchRequest struct {
 
 // Ad — объявление Kufar в нормализованном виде.
 type Ad struct {
+	// Заполняется монитором только в копии для уведомления о снижении.
+	PreviousPriceKopecks int64 `json:"-"`
+
 	ID           int64
 	Subject      string
 	Body         string

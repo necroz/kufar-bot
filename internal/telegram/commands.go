@@ -222,7 +222,7 @@ func (b *Bot) sendHistory(ctx context.Context, ownerID, ruleID, before int64) er
 		if item.URL != "" {
 			title = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(item.URL), title)
 		}
-		fmt.Fprintf(&sb, "\n\n%s · %s\n%s", formatTime(item.SentAt), formatPrice(item.PriceKopecks), title)
+		fmt.Fprintf(&sb, "\n\n%s · %s\n%s", formatTime(item.SentAt), priceSummary(item.PreviousPriceKopecks, item.PriceKopecks), title)
 	}
 	var markup *tgbotapi.InlineKeyboardMarkup
 	if next > 0 {

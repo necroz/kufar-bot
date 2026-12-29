@@ -442,8 +442,12 @@ func TestUpgradeV1KeepsSeenWithoutInventingHistory(t *testing.T) {
 	legacy := &Store{db: db}
 	now := time.Now().UTC()
 	mustUser(t, legacy, 1, "alice", now)
-	id := mustRule(t, legacy, 1, "old", now)
-	if err := legacy.MarkSeen(id, []model.SeenAd{{AdID: 1, ListedAt: now}}, now); err != nil {
+	id := int64(1)
+	if _, err := db.Exec(`INSERT INTO rules(id,owner_id,name,queries,include_any,exclude_any,areas,interval_seconds,baseline_at,created_at,updated_at)
+ VALUES(1,1,'old','["test"]','[]','[]','[]',1800,?,?,?)`, formatTime(now), formatTime(now), formatTime(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO seen_ads VALUES(1,1,?,?)`, formatTime(now), formatTime(now)); err != nil {
 		t.Fatal(err)
 	}
 	if err := legacy.Close(); err != nil {

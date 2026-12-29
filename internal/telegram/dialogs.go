@@ -38,6 +38,7 @@ type dialogMode int
 const (
 	dialogModeAdd dialogMode = iota
 	dialogModeEdit
+	dialogModeDrop
 )
 
 // dialogStep — шаг диалога добавления правила.
@@ -456,6 +457,8 @@ func (b *Bot) handleDialogText(ctx context.Context, m *tgbotapi.Message, user mo
 		return false, nil
 	}
 	switch st.mode {
+	case dialogModeDrop:
+		return true, b.saveDrop(ctx, userID, st.ruleID, m.Text)
 	case dialogModeAdd:
 		return true, b.handleAddDialogText(ctx, m, userID, st)
 	case dialogModeEdit:

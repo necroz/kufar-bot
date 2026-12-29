@@ -15,6 +15,7 @@ type User struct {
 
 // Rule — правило поиска объявлений, принадлежащее пользователю OwnerID.
 type Rule struct {
+	PriceDrop           PriceDrop
 	ID                  int64
 	OwnerID             int64
 	Name                string
@@ -43,3 +44,15 @@ type Rule struct {
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }
+
+// PriceDrop задаёт один из двух порогов. Нулевые значения отключают уведомления.
+type PriceDrop struct {
+	Kopecks int64
+	Percent int64
+}
+
+func (d PriceDrop) Valid() bool {
+	return d.Kopecks >= 0 && d.Percent >= 0 && d.Percent < 100 && (d.Kopecks == 0 || d.Percent == 0)
+}
+
+func (d PriceDrop) Enabled() bool { return d.Kopecks > 0 || d.Percent > 0 }

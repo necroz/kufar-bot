@@ -278,6 +278,8 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 		return b.handleListCommand(ctx, m)
 	case "show":
 		return b.handleShowCommand(ctx, m, args)
+	case "drop":
+		return b.handleDropCommand(ctx, m.From.ID, args)
 	case "history":
 		id, ok := ParseCallbackRuleID("id:"+strings.TrimSpace(args), "id:")
 		if !ok {

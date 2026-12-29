@@ -21,7 +21,7 @@ const ruleColumns = `r.id, r.owner_id, r.name, r.queries, r.include_any, r.exclu
 	r.match_in, r.category, r.condition, r.seller, r.region, r.areas,
 	r.price_min_kopecks, r.price_max_kopecks, r.photo_only, r.kufar_delivery, r.exchange,
 	r.interval_seconds, r.enabled, r.baseline_at, r.last_poll_at, r.last_success_at,
-	r.last_new_at, r.last_error, r.consecutive_failures, r.created_at, r.updated_at`
+	r.last_new_at, r.last_error, r.consecutive_failures, r.created_at, r.updated_at, r.drop_kopecks, r.drop_percent`
 
 // Store — обёртка над пулом соединений SQLite.
 type Store struct {
@@ -134,12 +134,25 @@ func (s *Store) migrate() error {
 	if _, err := tx.Exec(schemaV1); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
-	if _, err := tx.Exec(schemaV2); err != nil {
-		return fmt.Errorf("apply history schema: %w", err)
+	var version int
+	if err := tx.QueryRow("SELECT COALESCE((SELECT value FROM meta WHERE key='schema_version'),1)").Scan(&version); err != nil {
+		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES ('schema_version', '2')
- ON CONFLICT(key) DO UPDATE SET value='2' WHERE value='1'`); err != nil {
-		return fmt.Errorf("set schema_version: %w", err)
+	if version < 1 || version > 3 {
+		return fmt.Errorf("unsupported schema version %d", version)
+	}
+	if version < 2 {
+		if _, err := tx.Exec(schemaV2); err != nil {
+			return fmt.Errorf("apply history schema: %w", err)
+		}
+	}
+	if version < 3 {
+		if _, err := tx.Exec(schemaV3); err != nil {
+			return fmt.Errorf("apply price alerts schema: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','3')`); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit migration: %w", err)
@@ -252,7 +265,7 @@ func scanRule(sc interface{ Scan(...any) error }) (model.Rule, error) {
 		&r.MatchIn, &r.Category, &r.Condition, &r.Seller, &region, &areas,
 		&priceMin, &priceMax, &photoOnly, &kufarDelivery, &exchange,
 		&r.IntervalSeconds, &enabled, &baselineAt, &lastPollAt, &lastSuccessAt,
-		&lastNewAt, &r.LastError, &r.ConsecutiveFailures, &createdAt, &updatedAt,
+		&lastNewAt, &r.LastError, &r.ConsecutiveFailures, &createdAt, &updatedAt, &r.PriceDrop.Kopecks, &r.PriceDrop.Percent,
 	)
 	if err != nil {
 		return model.Rule{}, err
@@ -437,15 +450,15 @@ func (s *Store) CreateRule(r model.Rule) (int64, error) {
 			match_in, category, condition, seller, region, areas,
 			price_min_kopecks, price_max_kopecks, photo_only, kufar_delivery, exchange,
 			interval_seconds, enabled, baseline_at, last_poll_at, last_success_at,
-			last_new_at, last_error, consecutive_failures, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			last_new_at, last_error, consecutive_failures, created_at, updated_at,drop_kopecks,drop_percent)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.OwnerID, r.Name, encodeStrings(r.Queries), encodeStrings(r.IncludeAny), encodeStrings(r.ExcludeAny),
 		r.MatchIn, r.Category, r.Condition, r.Seller, region, encodeInts(r.Areas),
 		priceMin, priceMax, boolToInt(r.PhotoOnly), boolToInt(r.KufarDelivery), boolToInt(r.Exchange),
 		r.IntervalSeconds, boolToInt(r.Enabled), formatTime(r.BaselineAt),
 		formatTimePtr(r.LastPollAt), formatTimePtr(r.LastSuccessAt),
 		formatTimePtr(r.LastNewAt), r.LastError, r.ConsecutiveFailures,
-		formatTime(r.CreatedAt), formatTime(r.UpdatedAt))
+		formatTime(r.CreatedAt), formatTime(r.UpdatedAt), r.PriceDrop.Kopecks, r.PriceDrop.Percent)
 	if err != nil {
 		return 0, fmt.Errorf("insert rule: %w", err)
 	}
@@ -632,18 +645,31 @@ func (s *Store) RecordRuleError(id int64, errMsg string, now time.Time) error {
 
 // SeenIDs возвращает множество уже показанных ad_id для правила.
 func (s *Store) SeenIDs(ruleID int64) (map[int64]bool, error) {
-	rows, err := s.db.Query(`SELECT ad_id FROM seen_ads WHERE rule_id = ?`, ruleID)
+	prices, err := s.SeenPrices(ruleID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[int64]bool, len(prices))
+	for id := range prices {
+		ids[id] = true
+	}
+	return ids, nil
+}
+
+// SeenPrices включает и объявления, для которых пока нет известной цены.
+func (s *Store) SeenPrices(ruleID int64) (map[int64]int64, error) {
+	rows, err := s.db.Query(`SELECT ad_id,reference_price FROM seen_ads WHERE rule_id=?`, ruleID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[int64]bool)
+	out := make(map[int64]int64)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var id, price int64
+		if err := rows.Scan(&id, &price); err != nil {
 			return nil, err
 		}
-		out[id] = true
+		out[id] = price
 	}
 	return out, rows.Err()
 }
@@ -661,20 +687,26 @@ func (s *Store) MarkSeen(ruleID int64, ads []model.SeenAd, now time.Time) error 
 	defer func() { _ = tx.Rollback() }()
 	nowStr := formatTime(now)
 	stmt, err := tx.Prepare(`
-		INSERT INTO seen_ads(rule_id, ad_id, first_seen_at, listed_at)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(rule_id, ad_id) DO UPDATE SET listed_at = excluded.listed_at`)
+		INSERT INTO seen_ads(rule_id, ad_id, first_seen_at, listed_at,reference_price)
+ VALUES (?, ?, ?, ?,?)
+ ON CONFLICT(rule_id, ad_id) DO UPDATE SET listed_at = excluded.listed_at,
+ reference_price=CASE WHEN reference_price=0 THEN excluded.reference_price ELSE reference_price END`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, ad := range ads {
-		if _, err := stmt.Exec(ruleID, ad.AdID, nowStr, formatTime(ad.ListedAt)); err != nil {
+		if _, err := stmt.Exec(ruleID, ad.AdID, nowStr, formatTime(ad.ListedAt), max(ad.ReferencePrice, 0)); err != nil {
 			return err
 		}
 		if d := ad.Delivery; d != nil {
-			if _, err := tx.Exec(`INSERT INTO deliveries(rule_id,ad_id,title,url,price_kopecks)
- VALUES(?,?,?,?,?) ON CONFLICT(rule_id,ad_id) DO NOTHING`, ruleID, ad.AdID, d.Title, d.URL, d.PriceKopecks); err != nil {
+			if d.PriceKopecks > 0 {
+				if _, err := tx.Exec(`UPDATE seen_ads SET reference_price=? WHERE rule_id=? AND ad_id=?`, d.PriceKopecks, ruleID, ad.AdID); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(`INSERT INTO deliveries(rule_id,ad_id,title,url,price_kopecks,previous_price,sent_at)
+ VALUES(?,?,?,?,?,?,?) ON CONFLICT(rule_id,ad_id,previous_price) DO NOTHING`, ruleID, ad.AdID, d.Title, d.URL, d.PriceKopecks, d.PreviousPriceKopecks, nowStr); err != nil {
 				return err
 			}
 		}
@@ -682,13 +714,27 @@ func (s *Store) MarkSeen(ruleID int64, ads []model.SeenAd, now time.Time) error 
 	return tx.Commit()
 }
 
-// PruneSeen удаляет записи seen_ads с first_seen_at раньше olderThan.
+// PruneSeen сохраняет опорную цену, пока в истории есть свежие уведомления.
 func (s *Store) PruneSeen(olderThan time.Time) (int64, error) {
-	res, err := s.db.Exec(`DELETE FROM seen_ads WHERE first_seen_at < ?`, formatTime(olderThan))
+	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	defer tx.Rollback()
+	cutoff := formatTime(olderThan)
+	if _, err := tx.Exec("DELETE FROM deliveries WHERE sent_at < ?", cutoff); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`DELETE FROM seen_ads WHERE first_seen_at < ? AND NOT EXISTS
+ (SELECT 1 FROM deliveries d WHERE d.rule_id=seen_ads.rule_id AND d.ad_id=seen_ads.ad_id)`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return count, tx.Commit()
 }
 
 // CountRules возвращает общее число правил.
@@ -700,9 +746,8 @@ func (s *Store) CountRules() (int, error) {
 
 // Deliveries возвращает страницу истории владельца. Новые записи не сдвигают курсор.
 func (s *Store) Deliveries(ownerID, ruleID, before int64, limit int) ([]model.Delivery, error) {
-	rows, err := s.db.Query(`SELECT d.id,d.title,d.url,d.price_kopecks,s.first_seen_at
+	rows, err := s.db.Query(`SELECT d.id,d.title,d.url,d.price_kopecks,d.previous_price,d.sent_at
  FROM deliveries d JOIN rules r ON r.id=d.rule_id
- JOIN seen_ads s ON s.rule_id=d.rule_id AND s.ad_id=d.ad_id
  WHERE r.owner_id=? AND d.rule_id=? AND d.id < ?
  ORDER BY d.id DESC LIMIT ?`, ownerID, ruleID, before, limit)
 	if err != nil {
@@ -713,7 +758,7 @@ func (s *Store) Deliveries(ownerID, ruleID, before int64, limit int) ([]model.De
 	for rows.Next() {
 		var d model.Delivery
 		var sent string
-		if err := rows.Scan(&d.Cursor, &d.Title, &d.URL, &d.PriceKopecks, &sent); err != nil {
+		if err := rows.Scan(&d.Cursor, &d.Title, &d.URL, &d.PriceKopecks, &d.PreviousPriceKopecks, &sent); err != nil {
 			return nil, err
 		}
 		d.SentAt, err = parseTime(sent)

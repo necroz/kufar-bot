@@ -358,7 +358,11 @@ func formatAdCard(ad kufar.Ad) string {
 	build := func(currentTitle, currentDescription string) string {
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "<b>%s</b>\n", html.EscapeString(currentTitle))
-		fmt.Fprintf(&sb, "Цена: %s\n", formatPrice(ad.PriceKopecks))
+		if ad.PreviousPriceKopecks > 0 {
+			fmt.Fprintf(&sb, "📉 <b>Цена снизилась</b>\n%s → %s (−%s)\n", formatPrice(ad.PreviousPriceKopecks), formatPrice(ad.PriceKopecks), formatPrice(ad.PreviousPriceKopecks-ad.PriceKopecks))
+		} else {
+			fmt.Fprintf(&sb, "Цена: %s\n", formatPrice(ad.PriceKopecks))
+		}
 		if location != "" {
 			fmt.Fprintf(&sb, "Где: %s\n", html.EscapeString(location))
 		}
@@ -398,7 +402,7 @@ func formatAdCard(ad kufar.Ad) string {
 // formatAdsDigest возвращает сообщение и число целиком вошедших лотов.
 func formatAdsDigest(rule model.Rule, ads []kufar.Ad, offset int) (string, int) {
 	name := truncateRunes(ruleDisplayName(rule), digestRuleNameRunes)
-	header := fmt.Sprintf("Ещё %d новых лотов по правилу «%s» — /show %d",
+	header := fmt.Sprintf("Ещё %d по правилу «%s» — /show %d",
 		len(ads), html.EscapeString(name), rule.ID)
 	if offset > 0 {
 		header = fmt.Sprintf("Продолжение списка «%s» — /show %d", html.EscapeString(name), rule.ID)
@@ -420,7 +424,7 @@ func formatAdsDigest(rule model.Rule, ads []kufar.Ad, offset int) (string, int) 
 		} else {
 			item = escapedTitle
 		}
-		line := fmt.Sprintf("\n%d. %s — %s", offset+i+1, item, formatPrice(ad.PriceKopecks))
+		line := fmt.Sprintf("\n%d. %s — %s", offset+i+1, item, priceSummary(ad.PreviousPriceKopecks, ad.PriceKopecks))
 		lineLen := utf8.RuneCountInString(line)
 		if used+lineLen > maxDigestRunes {
 			break

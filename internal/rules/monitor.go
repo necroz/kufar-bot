@@ -540,7 +540,7 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		return
 	}
 
-	seenIDs, err := m.st.SeenIDs(rule.ID)
+	prices, err := m.st.SeenPrices(rule.ID)
 	if err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))
 		slog.Error("не удалось прочитать seen", "rule_id", rule.ID, "error", err)
@@ -551,12 +551,21 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 	// доставки уведомления, иначе при сбое Telegram они остаются новыми и
 	// повторяются в следующем цикле.
 	seenAds := make([]model.SeenAd, 0, len(matched))
-	newAds := make([]kufar.Ad, 0)
+	pending := make([]kufar.Ad, 0)
 	for _, ad := range matched {
 		entry := model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime}
-		if !seenIDs[ad.ID] && !ad.ListTime.Before(rule.BaselineAt) {
-			newAds = append(newAds, ad)
+		previous, seen := prices[ad.ID]
+		if !seen && !ad.ListTime.Before(rule.BaselineAt) {
+			pending = append(pending, ad)
 			continue
+		}
+		if m.n != nil && priceDropped(rule.PriceDrop, previous, ad.PriceKopecks) {
+			ad.PreviousPriceKopecks = previous
+			pending = append(pending, ad)
+			continue
+		}
+		if rule.PriceDrop.Enabled() && previous == 0 {
+			entry.ReferencePrice = ad.PriceKopecks
 		}
 		seenAds = append(seenAds, entry)
 	}
@@ -569,23 +578,23 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 
 	postErrorText := ""
 	var deliveredAds []kufar.Ad
-	if len(newAds) > 0 {
+	if len(pending) > 0 {
 		if m.n != nil {
-			err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, newAds)
+			err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, pending)
 			if err != nil {
 				postErrorText = monitorErrorText(err, []model.Rule{rule})
 				var partial *PartialNotifyError
 				if errors.As(err, &partial) {
-					deliveredAds = filterAdsByIDs(newAds, partial.Delivered)
+					deliveredAds = filterAdsByIDs(pending, partial.Delivered)
 				}
 				m.setLastErrorText(postErrorText)
-				slog.Error("не удалось отправить уведомление о новых лотах",
+				slog.Error("не удалось отправить уведомление о лотах",
 					"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", postErrorText)
 			} else {
-				deliveredAds = newAds
+				deliveredAds = pending
 			}
 		} else {
-			deliveredAds = newAds
+			deliveredAds = pending
 		}
 	}
 
@@ -598,7 +607,7 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 		for _, ad := range deliveredAds {
 			entry := model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime}
 			if m.n != nil {
-				entry.Delivery = &model.Delivery{Title: ad.Subject, URL: ad.URL, PriceKopecks: ad.PriceKopecks}
+				entry.Delivery = &model.Delivery{Title: ad.Subject, URL: ad.URL, PriceKopecks: ad.PriceKopecks, PreviousPriceKopecks: ad.PreviousPriceKopecks}
 			}
 			deliveredSeenAds = append(deliveredSeenAds, entry)
 		}
@@ -607,7 +616,12 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 			m.setLastErrorText(postErrorText)
 			slog.Error("не удалось сохранить seen новых лотов", "rule_id", rule.ID, "error", postErrorText)
 		} else {
-			publishedNewAds = deliveredAds
+			// Снижение цены не является новым лотом для MQTT и LastNewAt.
+			for _, ad := range deliveredAds {
+				if ad.PreviousPriceKopecks == 0 {
+					publishedNewAds = append(publishedNewAds, ad)
+				}
+			}
 		}
 	}
 

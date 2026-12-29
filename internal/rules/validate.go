@@ -55,6 +55,9 @@ func resolvedLimits(limits config.Limits) config.Limits {
 // справочникам Kufar. Все возвращаемые ошибки оборачивают ErrValidation.
 func ValidateRule(r model.Rule, limits config.Limits) error {
 	limits = resolvedLimits(limits)
+	if !r.PriceDrop.Valid() {
+		return fmt.Errorf("%w: некорректный порог снижения цены", ErrValidation)
+	}
 
 	if len(r.Queries) == 0 {
 		return fmt.Errorf("%w: нужна хотя бы одна поисковая фраза", ErrValidation)

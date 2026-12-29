@@ -114,6 +114,7 @@ func formatRuleCard(r model.Rule) string {
 			fmt.Fprintf(&sb, "до %s", formatPrice(*r.PriceMaxKopecks))
 		}
 	}
+	fmt.Fprintf(&sb, "\nСнижение цены: %s", dropLabel(r.PriceDrop))
 	sb.WriteString("\nГеография: ")
 	sb.WriteString(html.EscapeString(formatRuleGeography(r)))
 	fmt.Fprintf(&sb, "\nИнтервал: %s", formatIntervalDuration(r.IntervalSeconds))
@@ -178,6 +179,7 @@ func ruleKeyboard(r model.Rule) *tgbotapi.InlineKeyboardMarkup {
 			tgbotapi.NewInlineKeyboardButtonData("Изменить", cbRuleEdit+id),
 			tgbotapi.NewInlineKeyboardButtonData("Удалить", cbRuleDelete+id),
 		),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("📉 Снижение цены", cbPriceDrop+id)),
 		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("История уведомлений", cbRuleHistory+id)),
 	)
 	return &markup
