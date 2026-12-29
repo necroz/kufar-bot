@@ -96,7 +96,6 @@ type Bot struct {
 	callbackHandler CallbackHandler
 	textHandler     TextHandler
 	dialogs         *dialogManager
-	userLocks       *keyedLock
 }
 
 // NewBot создаёт бота. Токен не сохраняется в полях и не попадает в логи;
@@ -108,14 +107,13 @@ func NewBot(cfg config.Config, st *store.Store, svc *rules.Service, tg TelegramC
 	cfg.MQTT.Username = ""
 	cfg.MQTT.Password = ""
 	b := &Bot{
-		cfg:       cfg,
-		store:     st,
-		svc:       svc,
-		tg:        tg,
-		now:       time.Now,
-		sleep:     sleepWithContext,
-		dialogs:   newDialogManager(),
-		userLocks: newKeyedLock(),
+		cfg:     cfg,
+		store:   st,
+		svc:     svc,
+		tg:      tg,
+		now:     time.Now,
+		sleep:   sleepWithContext,
+		dialogs: newDialogManager(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -143,37 +141,51 @@ func (b *Bot) Run(ctx context.Context) error {
 	updates := b.tg.GetUpdatesChan(tgbotapi.UpdateConfig{Timeout: 30, Offset: 0})
 	defer b.tg.StopReceivingUpdates()
 
-	sem := make(chan struct{}, maxConcurrentUpdates)
+	// Распределяем до запуска обработчиков. У одного отправителя всегда
+	// одна FIFO-очередь, а при перегрузке чтение обновлений приостанавливается.
+	var queues [maxConcurrentUpdates]chan tgbotapi.Update
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	for i := range queues {
+		q := make(chan tgbotapi.Update, 16)
+		queues[i] = q
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for u := range q {
+				if ctx.Err() != nil {
+					return
+				}
+				if err := b.HandleUpdate(ctx, u); err != nil && ctx.Err() == nil {
+					slog.Error("ошибка обработки обновления Telegram", "update_id", u.UpdateID, "error", err)
+				}
+			}
+		}()
+	}
+	defer func() {
+		for _, q := range queues {
+			close(q)
+		}
+		wg.Wait()
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case update, ok := <-updates:
+		case u, ok := <-updates:
 			if !ok {
-				return nil
+				return ctx.Err()
 			}
-			wg.Add(1)
-			go func(u tgbotapi.Update) {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
-				defer func() { <-sem }()
-				unlock := b.userLocks.Lock(updateUserID(u))
-				defer unlock()
-				if err := b.HandleUpdate(ctx, u); err != nil && ctx.Err() == nil {
-					slog.Error("ошибка обработки обновления Telegram", "update_id", u.UpdateID, "error", err)
-				}
-			}(update)
+			q := queues[uint64(updateUserID(u))%maxConcurrentUpdates]
+			select {
+			case q <- u:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
 		}
 	}
 }
 
-// updateUserID возвращает ID отправителя обновления для ключа сериализации.
+// updateUserID возвращает ID отправителя обновления для выбора очереди.
 func updateUserID(u tgbotapi.Update) int64 {
 	if u.Message != nil && u.Message.From != nil {
 		return u.Message.From.ID
@@ -266,6 +278,12 @@ func (b *Bot) dispatchMessage(ctx context.Context, m *tgbotapi.Message, user mod
 		return b.handleListCommand(ctx, m)
 	case "show":
 		return b.handleShowCommand(ctx, m, args)
+	case "history":
+		id, ok := ParseCallbackRuleID("id:"+strings.TrimSpace(args), "id:")
+		if !ok {
+			return b.sendText(m.Chat.ID, "Использование: /history &lt;id правила&gt;.", nil)
+		}
+		return b.sendHistory(ctx, m.From.ID, id, 0)
 	case "status":
 		return b.handleStatusCommand(ctx, m)
 	case "add":

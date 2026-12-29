@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,19 +55,24 @@ func PahoClientOptions(cfg config.MQTTConfig, clientID string) *paho.ClientOptio
 
 // PahoBroker — реализация Broker поверх MQTT-клиента Paho.
 type PahoBroker struct {
-	cfg       config.MQTTConfig
-	client    paho.Client
-	connected atomic.Bool
+	cfg         config.MQTTConfig
+	client      paho.Client
+	connected   atomic.Bool
+	connections chan struct{}
 }
 
 // NewPahoBroker создаёт брокер Paho. При подключении (OnConnect) публикует
 // retained-статус online в kufar-bot/status.
 func NewPahoBroker(cfg config.MQTTConfig, clientID string) *PahoBroker {
 	opts := PahoClientOptions(cfg, clientID)
-	b := &PahoBroker{cfg: cfg}
+	b := &PahoBroker{cfg: cfg, connections: make(chan struct{}, 1)}
 	opts.OnConnect = func(client paho.Client) {
 		b.connected.Store(true)
 		b.publishStatus(client, statusOnline)
+		select {
+		case b.connections <- struct{}{}:
+		default:
+		}
 	}
 	opts.OnConnectionLost = func(_ paho.Client, err error) {
 		b.connected.Store(false)
@@ -75,6 +81,9 @@ func NewPahoBroker(cfg config.MQTTConfig, clientID string) *PahoBroker {
 	b.client = paho.NewClient(opts)
 	return b
 }
+
+// Connections сигнализирует о первом подключении и переподключениях Paho.
+func (b *PahoBroker) Connections() <-chan struct{} { return b.connections }
 
 // Connected сообщает текущее состояние соединения с брокером. Значение
 // обновляется в OnConnect/OnConnectionLost и читается из /status.
@@ -168,14 +177,16 @@ func (b *PahoBroker) Close() {
 // Publisher публикует discovery, состояние и события новых лотов только для
 // правил владельца MQTT. Правила чужих пользователей игнорируются полностью.
 type Publisher struct {
-	cfg    config.MQTTConfig
-	broker Broker
+	cfg      config.MQTTConfig
+	broker   Broker
+	mu       sync.Mutex
+	retained map[string][]byte
 }
 
 // NewPublisher создаёт публикатор. Если OwnerTelegramID не задан, все методы
 // становятся no-op.
 func NewPublisher(cfg config.MQTTConfig, broker Broker) *Publisher {
-	return &Publisher{cfg: cfg, broker: broker}
+	return &Publisher{cfg: cfg, broker: broker, retained: make(map[string][]byte)}
 }
 
 // allowed проверяет, что правило принадлежит владельцу MQTT и публикация включена.
@@ -198,9 +209,55 @@ func (p *Publisher) logPublishError(topic string, err error) {
 	slog.Error("MQTT: ошибка публикации", "topic", topic, "error", text)
 }
 
+// SeedDiscovery подготавливает существующие правила до запуска сетевых клиентов.
+func (p *Publisher) SeedDiscovery(rules []model.Rule) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, r := range rules {
+		if !p.allowed(r) {
+			continue
+		}
+		messages, err := buildDiscoveryMessages(p.cfg, r)
+		if err != nil {
+			return err
+		}
+		for _, msg := range messages {
+			p.retained[msg.topic] = msg.payload
+		}
+	}
+	return nil
+}
+
+// Replay повторяет только retained-сообщения. События новых лотов одноразовые.
+func (p *Publisher) Replay(ctx context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for topic, payload := range p.retained {
+		if ctx.Err() != nil || !p.broker.Connected() {
+			return
+		}
+		p.send(topic, true, payload)
+	}
+}
+
 func (p *Publisher) publish(topic string, retained bool, payload []byte) {
+	if retained {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.retained[topic] = payload
+	}
+	p.send(topic, retained, payload)
+}
+
+func (p *Publisher) send(topic string, retained bool, payload []byte) {
+	online := p.broker.Connected()
+
 	if err := p.broker.Publish(topic, retained, payload); err != nil {
 		p.logPublishError(topic, err)
+		return
+	}
+	if retained && len(payload) == 0 && online && p.broker.Connected() {
+		delete(p.retained, topic)
 	}
 }
 
@@ -224,6 +281,32 @@ type statePayload struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
 	model.RuleState
+}
+
+// PublishEnabled сохраняет данные последнего опроса при паузе и возобновлении.
+func (p *Publisher) PublishEnabled(rule model.Rule) {
+	if !p.allowed(rule) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	topic := ruleStateTopic(p.cfg, rule.ID)
+	state := statePayload{ID: rule.ID, Name: rule.Name, RuleState: model.RuleState{LastNewAt: rule.LastNewAt, LastPollAt: rule.LastPollAt, Latest: []model.AdSummary{}}}
+	if data := p.retained[topic]; len(data) > 0 {
+		if err := json.Unmarshal(data, &state); err != nil {
+			p.logPublishError(topic, err)
+			return
+		}
+	}
+	state.Enabled = rule.Enabled
+	state.Name = rule.Name
+	data, err := json.Marshal(state)
+	if err != nil {
+		p.logPublishError(topic, err)
+		return
+	}
+	p.retained[topic] = data
+	p.send(topic, true, data)
 }
 
 // PublishRuleState публикует retained-JSON состояния правила владельца.

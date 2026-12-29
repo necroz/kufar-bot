@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	"log/slog"
 	"strconv"
@@ -39,6 +40,7 @@ func (b *Bot) handleStartCommand(m *tgbotapi.Message) error {
 		"Здравствуйте! Я помогу следить за объявлениями Kufar.\n\n"+
 			"• /add — создать правило поиска\n"+
 			"• /list — мои правила\n"+
+			"• /history &lt;id&gt; — история уведомлений\n"+
 			"• /show &lt;id&gt; — показать подходящие лоты сейчас\n"+
 			"• /help — пошаговая инструкция и все команды\n\n"+
 			"Выберите действие кнопками ниже или откройте /help.",
@@ -170,6 +172,22 @@ func (b *Bot) sendStatus(ctx context.Context, chatID, ownerID int64) error {
 			sb.WriteString("\nПоследняя проверка: ")
 			sb.WriteString(formatTime(*rule.LastPollAt))
 		}
+		if rule.Enabled {
+			sb.WriteString("\nСледующая проверка по плану: ")
+			if rule.LastPollAt == nil {
+				sb.WriteString("в очереди")
+			} else {
+				next := rule.LastPollAt.Add(rules.NextPollDelay(rule, b.cfg.Limits))
+				if next.After(b.now()) {
+					sb.WriteString(formatTime(next))
+				} else {
+					sb.WriteString("в очереди")
+				}
+			}
+		}
+		if rule.ConsecutiveFailures > 0 {
+			fmt.Fprintf(&sb, "\nНеудачных проверок подряд: %d", rule.ConsecutiveFailures)
+		}
 		if rule.LastSuccessAt != nil {
 			sb.WriteString("\nПоследний успех: ")
 			sb.WriteString(formatTime(*rule.LastSuccessAt))
@@ -180,4 +198,37 @@ func (b *Bot) sendStatus(ctx context.Context, chatID, ownerID int64) error {
 		}
 	}
 	return b.sendText(chatID, sb.String(), nil)
+}
+
+func (b *Bot) sendHistory(ctx context.Context, ownerID, ruleID, before int64) error {
+	r, items, next, err := b.svc.History(ctx, ownerID, ruleID, before)
+	if errors.Is(err, rules.ErrNotFound) {
+		return b.sendText(ownerID, "Правило не найдено.", nil)
+	}
+	if err != nil {
+		return err
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "<b>История уведомлений · %s</b>", html.EscapeString(ruleDisplayName(r)))
+	if len(items) == 0 {
+		sb.WriteString("\nСохранённых уведомлений нет.")
+	}
+	for _, item := range items {
+		title := truncateRunes(strings.TrimSpace(item.Title), 120)
+		if title == "" {
+			title = "Без названия"
+		}
+		title = html.EscapeString(title)
+		if item.URL != "" {
+			title = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(item.URL), title)
+		}
+		fmt.Fprintf(&sb, "\n\n%s · %s\n%s", formatTime(item.SentAt), formatPrice(item.PriceKopecks), title)
+	}
+	var markup *tgbotapi.InlineKeyboardMarkup
+	if next > 0 {
+		data := fmt.Sprintf("%s%d:before:%d", cbRuleHistory, ruleID, next)
+		keyboard := tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("Показать более ранние", data)))
+		markup = &keyboard
+	}
+	return b.sendText(ownerID, sb.String(), markup)
 }

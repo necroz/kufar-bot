@@ -99,6 +99,15 @@ func New(ctx context.Context, deps Dependencies, opts ...Option) (*App, error) {
 	}
 
 	a.publisher = mqtt.NewPublisher(deps.Config.MQTT, deps.Broker)
+	if owner := deps.Config.MQTT.OwnerTelegramID; owner != 0 && deps.Broker != nil {
+		existing, err := deps.Store.ListRulesByOwner(owner)
+		if err != nil {
+			return nil, err
+		}
+		if err := a.publisher.SeedDiscovery(existing); err != nil {
+			return nil, err
+		}
+	}
 	a.service = rules.NewService(deps.Store, deps.Kufar, deps.Config.Limits, a.publisher)
 
 	// Замыкание читает поля App в момент вызова, поэтому цикл инициализации
@@ -214,6 +223,20 @@ func (a *App) runBroker(ctx context.Context) {
 	for {
 		err := a.broker.Connect(ctx)
 		if err == nil {
+			if source, ok := a.broker.(interface{ Connections() <-chan struct{} }); ok {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case _, open := <-source.Connections():
+						if !open {
+							return
+						}
+						a.publisher.Replay(ctx)
+					}
+				}
+			}
+			a.publisher.Replay(ctx)
 			return
 		}
 		if ctx.Err() != nil {

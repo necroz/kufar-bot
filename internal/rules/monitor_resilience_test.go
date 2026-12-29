@@ -32,12 +32,12 @@ func TestNextPollDelayBackoffAndCap(t *testing.T) {
 		want     time.Duration
 	}{
 		{"без ошибок", 120, 0, 120 * time.Second},
-		{"одна ошибка", 120, 1, 240 * time.Second},
-		{"две ошибки", 120, 2, 480 * time.Second},
-		{"три ошибки", 120, 3, 960 * time.Second},
-		{"потолок 30 минут", 120, 4, 30 * time.Minute},
-		{"много ошибок", 120, 20, 30 * time.Minute},
-		{"интервал больше потолка", 3600, 3, time.Hour},
+		{"одна ошибка", 120, 1, 180 * time.Second},
+		{"две ошибки", 120, 2, 240 * time.Second},
+		{"три ошибки", 120, 3, 360 * time.Second},
+		{"четыре ошибки", 120, 4, 600 * time.Second},
+		{"много ошибок", 120, 20, 1920 * time.Second},
+		{"часовой интервал", 3600, 3, time.Hour + 4*time.Minute},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,7 +160,7 @@ func TestMonitorGlobalBreaker(t *testing.T) {
 		failing := true
 		searcher := &monitorFakeSearcher{fn: func(req kufar.SearchRequest) (kufar.SearchResponse, error) {
 			if failing {
-				return kufar.SearchResponse{}, errors.New("kufar: HTTP 503")
+				return kufar.SearchResponse{}, &kufar.HTTPError{Status: 503}
 			}
 			return kufar.SearchResponse{}, nil
 		}}
@@ -237,7 +237,7 @@ func TestMonitorGlobalBreaker(t *testing.T) {
 			})
 		}
 		searcher := &monitorFakeSearcher{fn: func(req kufar.SearchRequest) (kufar.SearchResponse, error) {
-			return kufar.SearchResponse{}, errors.New("kufar: HTTP 503")
+			return kufar.SearchResponse{}, &kufar.HTTPError{Status: 503}
 		}}
 		notifier := &monitorFakeNotifier{}
 		current := base

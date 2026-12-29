@@ -123,7 +123,7 @@ func TestMonitorBreakerUsesFailureTime(t *testing.T) {
 	current := base
 	searcher := &monitorFakeSearcher{fn: func(req kufar.SearchRequest) (kufar.SearchResponse, error) {
 		current = current.Add(time.Minute)
-		return kufar.SearchResponse{}, errors.New("kufar: HTTP 503")
+		return kufar.SearchResponse{}, &kufar.HTTPError{Status: 503}
 	}}
 	notifier := &monitorFakeNotifier{}
 	mon := NewMonitor(st, searcher, notifier, nil, monitorTestLimits(),

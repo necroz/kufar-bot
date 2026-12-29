@@ -24,6 +24,15 @@ type RuleState struct {
 
 // SeenAd — уже показанное объявление в контексте правила.
 type SeenAd struct {
+	Delivery *Delivery
 	AdID     int64
 	ListedAt time.Time
+}
+
+// Delivery хранит данные лота на момент успешной отправки в Telegram.
+type Delivery struct {
+	Cursor       int64
+	Title, URL   string
+	PriceKopecks int64
+	SentAt       time.Time
 }

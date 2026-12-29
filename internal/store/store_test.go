@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -398,3 +399,76 @@ func TestStoreRuleRoundTripAndLifecycle(t *testing.T) {
 }
 
 func ptrInt64(v int64) *int64 { return &v }
+
+func TestHistoryRetentionAndCriteriaReset(t *testing.T) {
+	st := newTestStore(t)
+	now := time.Now().UTC()
+	mustUser(t, st, 1, "u", now)
+	id := mustRule(t, st, 1, "r", now)
+	for i := int64(1); i <= 2; i++ {
+		if err := st.MarkSeen(id, []model.SeenAd{{AdID: i, ListedAt: now, Delivery: &model.Delivery{Title: "test"}}}, now.Add(-time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.PruneSeen(now.Add(-90 * time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	items, err := st.Deliveries(1, id, 100, 10)
+	if err != nil || len(items) != 1 {
+		t.Fatal(items, err)
+	}
+	r, _, err := st.GetRule(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateRuleCriteria(r, now); err != nil {
+		t.Fatal(err)
+	}
+	items, err = st.Deliveries(1, id, 100, 10)
+	if err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+}
+
+func TestUpgradeV1KeepsSeenWithoutInventingHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v1.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schemaV1 + `INSERT INTO meta(key,value) VALUES ('schema_version','1');`); err != nil {
+		t.Fatal(err)
+	}
+	legacy := &Store{db: db}
+	now := time.Now().UTC()
+	mustUser(t, legacy, 1, "alice", now)
+	id := mustRule(t, legacy, 1, "old", now)
+	if err := legacy.MarkSeen(id, []model.SeenAd{{AdID: 1, ListedAt: now}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen, err := st.SeenIDs(id)
+		if err != nil || !seen[1] {
+			t.Fatal(seen, err)
+		}
+		items, err := st.Deliveries(1, id, 100, 10)
+		if err != nil || len(items) != i {
+			t.Fatal(items, err)
+		}
+		if i == 0 {
+			if err := st.MarkSeen(id, []model.SeenAd{{AdID: 2, ListedAt: now, Delivery: &model.Delivery{Title: "new"}}}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

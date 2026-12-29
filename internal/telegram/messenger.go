@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -56,12 +57,24 @@ type apiClient struct {
 	stopped bool
 }
 
+// telegramHTTPClient даёт long polling запас сверх серверных 30 секунд.
+type telegramHTTPClient struct {
+	poll, send http.Client
+}
+
+func (c *telegramHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/getUpdates") {
+		return c.poll.Do(req)
+	}
+	return c.send.Do(req)
+}
+
 // NewTelegramClient создаёт Telegram-клиент по токену бота.
 func NewTelegramClient(token string) (TelegramClient, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("telegram: пустой токен бота")
 	}
-	api, err := tgbotapi.NewBotAPI(token)
+	api, err := tgbotapi.NewBotAPIWithClient(token, tgbotapi.APIEndpoint, &telegramHTTPClient{poll: http.Client{Timeout: 45 * time.Second}, send: http.Client{Timeout: 15 * time.Second}})
 	if err != nil {
 		return nil, sanitizeError(err, token)
 	}

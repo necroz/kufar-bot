@@ -528,3 +528,5 @@ func TestCatAndHelpCancel(t *testing.T) {
 func intPtr(v int64) *int64 {
 	return &v
 }
+
+func (p *fakePublisher) PublishEnabled(rule model.Rule) {}

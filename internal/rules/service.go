@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"time"
 
@@ -39,6 +40,7 @@ type Searcher interface {
 // Publisher — получатель событий правил для MQTT/Home Assistant.
 type Publisher interface {
 	PublishDiscovery(rule model.Rule)
+	PublishEnabled(rule model.Rule)
 	PublishRuleState(rule model.Rule, state model.RuleState)
 	PublishNewAd(rule model.Rule, ad kufar.Ad)
 	RemoveRule(rule model.Rule)
@@ -196,10 +198,18 @@ func (s *Service) SetEnabled(ctx context.Context, ownerID, ruleID int64, enabled
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if _, err := s.ownedRule(ownerID, ruleID); err != nil {
+	rule, err := s.ownedRule(ownerID, ruleID)
+	if err != nil {
 		return err
 	}
-	return s.st.SetRuleEnabled(ruleID, enabled, s.now())
+	if err := s.st.SetRuleEnabled(ruleID, enabled, s.now()); err != nil {
+		return err
+	}
+	rule.Enabled = enabled
+	if s.pub != nil {
+		s.pub.PublishEnabled(rule)
+	}
+	return nil
 }
 
 // DeleteRule удаляет правило владельца и сообщает publisher об удалении.
@@ -303,4 +313,24 @@ func (s *Service) Categories(ctx context.Context) ([]kufar.Category, error) {
 		return nil, errors.New("rules: поисковый клиент не настроен")
 	}
 	return s.kc.Categories(ctx)
+}
+
+// History выдаёт последние доставленные объявления и курсор следующей страницы.
+func (s *Service) History(ctx context.Context, ownerID, ruleID, before int64) (model.Rule, []model.Delivery, int64, error) {
+	const pageSize = 10
+	r, err := s.GetRule(ctx, ownerID, ruleID)
+	if err != nil {
+		return model.Rule{}, nil, 0, err
+	}
+	if before == 0 {
+		before = math.MaxInt64
+	}
+	page, err := s.st.Deliveries(ownerID, ruleID, before, pageSize+1)
+	if err != nil {
+		return model.Rule{}, nil, 0, err
+	}
+	if len(page) > pageSize {
+		return r, page[:pageSize], page[pageSize-1].Cursor, nil
+	}
+	return r, page, 0, nil
 }

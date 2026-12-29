@@ -504,3 +504,17 @@ func TestCategoriesCached(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestSearchOutageClassification(t *testing.T) {
+	for status, want := range map[int]bool{400: false, 404: false, 403: true, 429: true, 503: true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		clk := newFakeClock()
+		client := NewClient(srv.URL, 0, WithClock(clk.now, clk.sleep))
+		_, err := client.Search(context.Background(), SearchRequest{Query: "test"})
+		srv.Close()
+		var h *HTTPError
+		if !errors.As(err, &h) || h.Status != status || IsOutage(err) != want {
+			t.Errorf("%d: %v", status, err)
+		}
+	}
+}

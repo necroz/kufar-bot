@@ -566,3 +566,5 @@ func TestServiceValidationRejectsInvalidRules(t *testing.T) {
 		t.Fatalf("невалидное обновление изменило правило: %+v", after)
 	}
 }
+
+func (p *fakePublisher) PublishEnabled(rule model.Rule) {}

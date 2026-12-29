@@ -109,6 +109,21 @@ CREATE TABLE IF NOT EXISTS seen_ads (
 );
 `
 
+// История очищается вместе с seen при смене критериев, удалении и очистке за 90 дней.
+const schemaV2 = `
+CREATE TABLE IF NOT EXISTS deliveries (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ rule_id INTEGER NOT NULL,
+ ad_id INTEGER NOT NULL,
+ title TEXT NOT NULL,
+ url TEXT NOT NULL,
+ price_kopecks INTEGER NOT NULL,
+ UNIQUE(rule_id,ad_id),
+ FOREIGN KEY(rule_id,ad_id) REFERENCES seen_ads(rule_id,ad_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_deliveries_rule_page ON deliveries(rule_id,id);
+`
+
 func (s *Store) migrate() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -119,7 +134,11 @@ func (s *Store) migrate() error {
 	if _, err := tx.Exec(schemaV1); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')`); err != nil {
+	if _, err := tx.Exec(schemaV2); err != nil {
+		return fmt.Errorf("apply history schema: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES ('schema_version', '2')
+ ON CONFLICT(key) DO UPDATE SET value='2' WHERE value='1'`); err != nil {
 		return fmt.Errorf("set schema_version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -568,6 +587,11 @@ func (s *Store) RecordPollSuccess(id int64, now time.Time, lastNewAt *time.Time)
 // RecordPollFailure фиксирует ошибку опроса и возвращает новый счётчик
 // последовательных ошибок.
 func (s *Store) RecordPollFailure(id int64, now time.Time, errMsg string) (int, error) {
+	return s.RecordIncompletePoll(id, now, errMsg, nil)
+}
+
+// RecordIncompletePoll учитывает один сбой за цикл и доставку по успешным фразам.
+func (s *Store) RecordIncompletePoll(id int64, now time.Time, errMsg string, lastNew *time.Time) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -576,9 +600,9 @@ func (s *Store) RecordPollFailure(id int64, now time.Time, errMsg string) (int, 
 	nowStr := formatTime(now)
 	_, err = tx.Exec(`
 		UPDATE rules SET
-			last_poll_at = ?, last_error = ?,
+			last_poll_at = ?, last_error = ?, last_new_at = COALESCE(?,last_new_at),
 			consecutive_failures = consecutive_failures + 1, updated_at = ?
-		WHERE id = ?`, nowStr, errMsg, nowStr, id)
+		WHERE id = ?`, nowStr, errMsg, formatTimePtr(lastNew), nowStr, id)
 	if err != nil {
 		return 0, err
 	}
@@ -648,6 +672,12 @@ func (s *Store) MarkSeen(ruleID int64, ads []model.SeenAd, now time.Time) error 
 		if _, err := stmt.Exec(ruleID, ad.AdID, nowStr, formatTime(ad.ListedAt)); err != nil {
 			return err
 		}
+		if d := ad.Delivery; d != nil {
+			if _, err := tx.Exec(`INSERT INTO deliveries(rule_id,ad_id,title,url,price_kopecks)
+ VALUES(?,?,?,?,?) ON CONFLICT(rule_id,ad_id) DO NOTHING`, ruleID, ad.AdID, d.Title, d.URL, d.PriceKopecks); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }
@@ -666,4 +696,31 @@ func (s *Store) CountRules() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM rules`).Scan(&n)
 	return n, err
+}
+
+// Deliveries возвращает страницу истории владельца. Новые записи не сдвигают курсор.
+func (s *Store) Deliveries(ownerID, ruleID, before int64, limit int) ([]model.Delivery, error) {
+	rows, err := s.db.Query(`SELECT d.id,d.title,d.url,d.price_kopecks,s.first_seen_at
+ FROM deliveries d JOIN rules r ON r.id=d.rule_id
+ JOIN seen_ads s ON s.rule_id=d.rule_id AND s.ad_id=d.ad_id
+ WHERE r.owner_id=? AND d.rule_id=? AND d.id < ?
+ ORDER BY d.id DESC LIMIT ?`, ownerID, ruleID, before, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.Delivery
+	for rows.Next() {
+		var d model.Delivery
+		var sent string
+		if err := rows.Scan(&d.Cursor, &d.Title, &d.URL, &d.PriceKopecks, &sent); err != nil {
+			return nil, err
+		}
+		d.SentAt, err = parseTime(sent)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }

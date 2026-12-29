@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	cbRuleHistory   = "rule:history:"
 	cbRuleShow      = "rule:show:"
 	cbRulePause     = "rule:pause:"
 	cbRuleResume    = "rule:resume:"
@@ -87,6 +88,23 @@ func (b *Bot) handleRuleCallback(ctx context.Context, q *tgbotapi.CallbackQuery,
 			}
 			return true, b.handleRuleDeleteCancel(ctx, q, ownerID, id)
 		}
+	case strings.HasPrefix(data, cbRuleHistory):
+		raw, cur, more := strings.Cut(data, ":before:")
+		id, ok := ParseCallbackRuleID(raw, cbRuleHistory)
+		if !ok {
+			return true, b.answerMalformedRuleCallback(q)
+		}
+		var before int64
+		if more {
+			before, ok = ParseCallbackRuleID("id:"+cur, "id:")
+			if !ok {
+				return true, b.answerMalformedRuleCallback(q)
+			}
+		}
+		if err := b.tg.AnswerCallback(q.ID, ""); err != nil {
+			return true, err
+		}
+		return true, b.sendHistory(ctx, ownerID, id, before)
 	case strings.HasPrefix(data, cbRuleShow):
 		if id, handled := route(cbRuleShow); handled {
 			if id == 0 {

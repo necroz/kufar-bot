@@ -178,6 +178,7 @@ func ruleKeyboard(r model.Rule) *tgbotapi.InlineKeyboardMarkup {
 			tgbotapi.NewInlineKeyboardButtonData("Изменить", cbRuleEdit+id),
 			tgbotapi.NewInlineKeyboardButtonData("Удалить", cbRuleDelete+id),
 		),
+		tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("История уведомлений", cbRuleHistory+id)),
 	)
 	return &markup
 }

@@ -418,3 +418,55 @@ func TestPahoBrokerConnectedTracksState(t *testing.T) {
 		t.Fatal("Connected() должен вернуть false после OnConnectionLost")
 	}
 }
+
+func TestReplayRetainedStatePauseAndRemoval(t *testing.T) {
+	broker := &fakeBroker{err: errors.New("offline")}
+	pub := NewPublisher(ownerConfig(42), broker)
+	r := sampleRule(42)
+	if err := pub.SeedDiscovery([]model.Rule{r, sampleRule(43)}); err != nil {
+		t.Fatal(err)
+	}
+	pub.PublishRuleState(r, sampleState())
+	pub.PublishNewAd(r, sampleAd())
+	r.Enabled = false
+	pub.PublishEnabled(r)
+	broker.err = nil
+	broker.connected = true
+	pub.Replay(context.Background())
+	msgs := broker.all()
+	if len(msgs) != 5 {
+		t.Fatal(msgs)
+	}
+	found := false
+	for _, msg := range msgs {
+		if !msg.retained {
+			t.Fatal("повторное событие")
+		}
+		if strings.HasSuffix(msg.topic, "/state") {
+			var state statePayload
+			if err := json.Unmarshal(msg.payload, &state); err != nil || state.Enabled || state.Count != sampleState().Count {
+				t.Fatal(state, err)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("нет состояния")
+	}
+	broker.err = errors.New("offline")
+	broker.connected = false
+	pub.RemoveRule(r)
+	broker.err = nil
+	broker.connected = true
+	pub.Replay(context.Background())
+	pub.Replay(context.Background())
+	msgs = broker.all()
+	if len(msgs) != 10 {
+		t.Fatal(len(msgs))
+	}
+	for _, m := range msgs[5:] {
+		if len(m.payload) > 0 {
+			t.Fatal(m.topic)
+		}
+	}
+}

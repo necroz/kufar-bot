@@ -115,8 +115,8 @@ func (l *sendLimiter) wait(ctx context.Context, chatID int64) error {
 	return sleep(ctx, wait)
 }
 
-// NotifyNewAds отправляет до 5 карточек новых лотов, а остальные — одним
-// дайджестом со ссылкой /show <id>. При 403 ставит паузу уведомлений владельцу
+// NotifyNewAds отправляет до 5 карточек новых лотов, а остальные —
+// дайджестами со ссылкой /show <id>. При 403 ставит паузу уведомлений владельцу
 // и прекращает дальнейшую отправку в этом цикле. Если часть лотов уже
 // доставлена, возвращает *rules.PartialNotifyError со списком доставленных ID,
 // чтобы монитор не слал их повторно при следующем цикле.
@@ -165,8 +165,11 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 		}
 		delivered = append(delivered, ad.ID)
 	}
-	if len(digestAds) > 0 {
-		text := formatAdsDigest(rule, digestAds)
+	for len(digestAds) > 0 {
+		text, n := formatAdsDigest(rule, digestAds, len(ads)-maxCards-len(digestAds))
+		if n == 0 {
+			return partial(delivered, errors.New("telegram: ссылка не помещается в дайджест"))
+		}
 		err := b.sendWithRetry(ctx, ownerID, func() error {
 			_, sendErr := b.tg.SendMessage(ownerID, text, nil)
 			return sendErr
@@ -177,9 +180,10 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 			}
 			return partial(delivered, err)
 		}
-		for _, ad := range digestAds {
+		for _, ad := range digestAds[:n] {
 			delivered = append(delivered, ad.ID)
 		}
+		digestAds = digestAds[n:]
 	}
 	return nil
 }
@@ -391,15 +395,18 @@ func formatAdCard(ad kufar.Ad) string {
 	return caption
 }
 
-// formatAdsDigest собирает одно сообщение про лоты сверх лимита карточек.
-func formatAdsDigest(rule model.Rule, ads []kufar.Ad) string {
+// formatAdsDigest возвращает сообщение и число целиком вошедших лотов.
+func formatAdsDigest(rule model.Rule, ads []kufar.Ad, offset int) (string, int) {
 	name := truncateRunes(ruleDisplayName(rule), digestRuleNameRunes)
 	header := fmt.Sprintf("Ещё %d новых лотов по правилу «%s» — /show %d",
 		len(ads), html.EscapeString(name), rule.ID)
-	header = truncateRunes(header, maxDigestRunes)
+	if offset > 0 {
+		header = fmt.Sprintf("Продолжение списка «%s» — /show %d", html.EscapeString(name), rule.ID)
+	}
 	var sb strings.Builder
 	sb.WriteString(header)
 	used := utf8.RuneCountInString(header)
+	count := 0
 	for i, ad := range ads {
 		title := strings.TrimSpace(ad.Subject)
 		if title == "" {
@@ -413,15 +420,16 @@ func formatAdsDigest(rule model.Rule, ads []kufar.Ad) string {
 		} else {
 			item = escapedTitle
 		}
-		line := fmt.Sprintf("\n%d. %s — %s", i+1, item, formatPrice(ad.PriceKopecks))
+		line := fmt.Sprintf("\n%d. %s — %s", offset+i+1, item, formatPrice(ad.PriceKopecks))
 		lineLen := utf8.RuneCountInString(line)
 		if used+lineLen > maxDigestRunes {
 			break
 		}
 		sb.WriteString(line)
 		used += lineLen
+		count++
 	}
-	return sb.String()
+	return sb.String(), count
 }
 
 func formatAdLocation(ad kufar.Ad) string {

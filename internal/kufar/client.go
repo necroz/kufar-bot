@@ -417,7 +417,7 @@ func (c *Client) doJSON(ctx context.Context, endpoint string, q url.Values, out 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
 			if attempt == maxAttempts-1 {
-				return fmt.Errorf("kufar: запрос не выполнен: %w", unwrapURLError(err))
+				return fmt.Errorf("%w: %w", errTransport, unwrapURLError(err))
 			}
 			if err := c.sleepContext(ctx, backoffDelay(attempt)); err != nil {
 				return err
@@ -444,10 +444,10 @@ func (c *Client) doJSON(ctx context.Context, endpoint string, q url.Values, out 
 
 		retryable := status == http.StatusTooManyRequests || status >= 500
 		if !retryable {
-			return fmt.Errorf("kufar: HTTP %d", status)
+			return &HTTPError{Status: status}
 		}
 		if attempt == maxAttempts-1 {
-			return fmt.Errorf("kufar: HTTP %d после %d попыток", status, maxAttempts)
+			return &HTTPError{Status: status, Attempts: maxAttempts}
 		}
 		delay := backoffDelay(attempt)
 		if status == http.StatusTooManyRequests && retryAfter > 0 {
@@ -537,4 +537,28 @@ func unwrapURLError(err error) error {
 		return urlErr.Err
 	}
 	return err
+}
+
+// HTTPError сохраняет код ответа без URL и поисковых фраз.
+type HTTPError struct {
+	Status   int
+	Attempts int
+}
+
+func (e *HTTPError) Error() string {
+	if e.Attempts > 1 {
+		return fmt.Sprintf("kufar: HTTP %d после %d попыток", e.Status, e.Attempts)
+	}
+	return fmt.Sprintf("kufar: HTTP %d", e.Status)
+}
+
+var errTransport = errors.New("kufar: запрос не выполнен")
+
+// IsOutage отделяет недоступность сервиса от ошибок конкретного запроса.
+func IsOutage(err error) bool {
+	var h *HTTPError
+	if errors.As(err, &h) {
+		return h.Status == http.StatusForbidden || h.Status == http.StatusTooManyRequests || h.Status >= 500
+	}
+	return errors.Is(err, errTransport)
 }

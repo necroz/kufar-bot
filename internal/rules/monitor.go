@@ -127,9 +127,7 @@ func NewMonitor(st *store.Store, kc Searcher, n Notifier, pub Publisher, limits 
 	return m
 }
 
-// NextPollDelay вычисляет задержку до следующего опроса правила с учётом
-// экспоненциального backoff по числу последовательных ошибок и потолка 30 минут:
-// max(interval, min(30m, interval*2^failures)).
+// NextPollDelay добавляет после сбоев 1, 2, 4, ... минут, максимум 30 минут.
 func NextPollDelay(rule model.Rule, limits config.Limits) time.Duration {
 	interval := time.Duration(rule.IntervalSeconds) * time.Second
 	if rule.IntervalSeconds <= 0 && limits.DefaultIntervalSeconds > 0 {
@@ -147,21 +145,11 @@ func NextPollDelay(rule model.Rule, limits config.Limits) time.Duration {
 		return interval
 	}
 
-	delay := interval
-	for i := 0; i < rule.ConsecutiveFailures; i++ {
-		if delay >= maxPollBackoff {
-			delay = maxPollBackoff
-			break
-		}
-		delay *= 2
-		if delay > maxPollBackoff {
-			delay = maxPollBackoff
-		}
+	extra := time.Minute
+	for i := 1; i < rule.ConsecutiveFailures && extra < maxPollBackoff; i++ {
+		extra *= 2
 	}
-	if delay < interval {
-		return interval
-	}
-	return delay
+	return interval + min(extra, maxPollBackoff)
 }
 
 // Run тикает раз в секунду и вызывает RunOnce до отмены контекста.
@@ -286,7 +274,8 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 	}
 
 	observed := make(map[int64]*monitorObserved)
-	ruleFailed := make(map[int64]bool)
+	failures := make(map[int64]string)
+	skipped := make(map[int64]bool)
 	ownerWarned := make(map[int64]bool)
 	for groupIdx, group := range groups {
 		if err := ctx.Err(); err != nil {
@@ -302,23 +291,14 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 			m.setLastErrorText(text)
 			slog.Error("ошибка опроса Kufar", "rule_ids", ids, "error", text)
 			for _, rule := range group.rules {
-				ruleFailed[rule.ID] = true
-				count, recErr := m.st.RecordPollFailure(rule.ID, now, text)
-				if recErr != nil {
-					slog.Error("не удалось записать ошибку опроса", "rule_id", rule.ID, "error", recErr)
-					continue
-				}
-				if count == 3 && !ownerWarned[rule.OwnerID] {
-					ownerWarned[rule.OwnerID] = true
-					m.notifyOwnerProblem(ctx, rule.OwnerID, ownerPollProblemText)
-				}
+				failures[rule.ID] = text
 			}
 			if m.breakerBlocked(now) {
 				// Предохранитель сработал: оставшиеся группы в этом цикле
 				// не опрашиваем и не считаем их успешными.
 				for _, rest := range groups[groupIdx+1:] {
 					for _, rule := range rest.rules {
-						ruleFailed[rule.ID] = true
+						skipped[rule.ID] = true
 					}
 				}
 				break
@@ -345,7 +325,7 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 	}
 
 	for _, item := range due {
-		if ruleFailed[item.rule.ID] {
+		if _, failed := failures[item.rule.ID]; skipped[item.rule.ID] && !failed {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
@@ -355,7 +335,11 @@ func (m *Monitor) RunOnce(ctx context.Context, now time.Time) error {
 		if obs := observed[item.rule.ID]; obs != nil {
 			matched = obs.ads
 		}
-		m.finalizeRule(ctx, item.rule, matched, now)
+		failure, failed := failures[item.rule.ID]
+		if failed && failure == "" {
+			failure = "Ошибка поиска Kufar"
+		}
+		m.finalizeRule(ctx, item.rule, matched, now, failure, ownerWarned)
 	}
 	return nil
 }
@@ -377,7 +361,7 @@ func (m *Monitor) fetchGroup(ctx context.Context, base kufar.SearchRequest, maxP
 		req.Cursor = cursor
 		resp, err := m.kc.Search(ctx, req)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && kufar.IsOutage(err) {
 				m.registerBreakerFailure(ctx, now)
 			}
 			return nil, err
@@ -415,7 +399,12 @@ func (m *Monitor) probeBreaker(ctx context.Context, rules []model.Rule, now time
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		m.registerBreakerFailure(ctx, now)
+		if kufar.IsOutage(err) {
+			m.registerBreakerFailure(ctx, now)
+		} else {
+			// Сервис отвечает, ошибка относится только к пробному запросу.
+			m.registerBreakerSuccess(ctx)
+		}
 		text := monitorErrorText(err, rules)
 		m.setLastErrorText(text)
 		slog.Error("пробный запрос Kufar не удался", "error", text)
@@ -540,7 +529,7 @@ func (m *Monitor) notifyAdmins(ctx context.Context, text string) {
 	}
 }
 
-func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []kufar.Ad, now time.Time) {
+func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []kufar.Ad, now time.Time, failure string, ownerWarned map[int64]bool) {
 	if fresh, ok, err := m.st.GetRule(rule.ID); err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))
 		slog.Error("не удалось перечитать правило", "rule_id", rule.ID, "error", err)
@@ -607,7 +596,11 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 	if len(deliveredAds) > 0 {
 		deliveredSeenAds := make([]model.SeenAd, 0, len(deliveredAds))
 		for _, ad := range deliveredAds {
-			deliveredSeenAds = append(deliveredSeenAds, model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime})
+			entry := model.SeenAd{AdID: ad.ID, ListedAt: ad.ListTime}
+			if m.n != nil {
+				entry.Delivery = &model.Delivery{Title: ad.Subject, URL: ad.URL, PriceKopecks: ad.PriceKopecks}
+			}
+			deliveredSeenAds = append(deliveredSeenAds, entry)
 		}
 		if err := m.st.MarkSeen(rule.ID, deliveredSeenAds, now); err != nil {
 			postErrorText = monitorErrorText(err, []model.Rule{rule})
@@ -620,7 +613,9 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 
 	state := buildRuleState(rule, matched, len(publishedNewAds) > 0, now)
 	if m.pub != nil {
-		m.pub.PublishRuleState(rule, state)
+		if failure == "" {
+			m.pub.PublishRuleState(rule, state)
+		}
 		for _, ad := range publishedNewAds {
 			m.pub.PublishNewAd(rule, ad)
 		}
@@ -630,6 +625,21 @@ func (m *Monitor) finalizeRule(ctx context.Context, rule model.Rule, matched []k
 	if len(publishedNewAds) > 0 {
 		t := now
 		lastNew = &t
+	}
+	if failure != "" {
+		if postErrorText != "" {
+			failure += ". Доставка: " + postErrorText
+		}
+		count, err := m.st.RecordIncompletePoll(rule.ID, now, failure, lastNew)
+		if err != nil {
+			slog.Error("не удалось записать ошибку опроса", "rule_id", rule.ID, "error", err)
+			return
+		}
+		if count == 3 && !ownerWarned[rule.OwnerID] {
+			ownerWarned[rule.OwnerID] = true
+			m.notifyOwnerProblem(ctx, rule.OwnerID, ownerPollProblemText)
+		}
+		return
 	}
 	if err := m.st.RecordPollSuccess(rule.ID, now, lastNew); err != nil {
 		m.setLastErrorText(monitorErrorText(err, []model.Rule{rule}))

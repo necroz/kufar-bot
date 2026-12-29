@@ -1117,3 +1117,5 @@ func TestMonitorSearchFailureRecordsErrorAndContinues(t *testing.T) {
 		t.Fatalf("Snapshot должен содержать размер очереди: %q", snapshot)
 	}
 }
+
+func (p *monitorFakePublisher) PublishEnabled(rule model.Rule) {}
