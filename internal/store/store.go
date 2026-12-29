@@ -690,7 +690,7 @@ func (s *Store) MarkSeen(ruleID int64, ads []model.SeenAd, now time.Time) error 
 		INSERT INTO seen_ads(rule_id, ad_id, first_seen_at, listed_at,reference_price)
  VALUES (?, ?, ?, ?,?)
  ON CONFLICT(rule_id, ad_id) DO UPDATE SET listed_at = excluded.listed_at,
- reference_price=CASE WHEN reference_price=0 THEN excluded.reference_price ELSE reference_price END`)
+ reference_price=CASE WHEN reference_price=0 OR (excluded.reference_price>0 AND excluded.reference_price<reference_price) THEN excluded.reference_price ELSE reference_price END`)
 	if err != nil {
 		return err
 	}
@@ -774,4 +774,25 @@ func (s *Store) Deliveries(ownerID, ruleID, before int64, limit int) ([]model.De
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// OtherDeliveries возвращает минимальную отправленную цену каждого лота
+// по другим правилам владельца. Отсутствие цены обозначается нулём.
+func (s *Store) OtherDeliveries(owner, ruleID int64) (map[int64]int64, error) {
+	rows, err := s.db.Query(`SELECT d.ad_id,COALESCE(MIN(CASE WHEN d.price_kopecks>0 THEN d.price_kopecks END),0)
+ FROM rules r JOIN deliveries d ON d.rule_id=r.id
+ WHERE r.owner_id=? AND r.id!=? GROUP BY d.ad_id`, owner, ruleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	prices := make(map[int64]int64)
+	for rows.Next() {
+		var id, p int64
+		if err := rows.Scan(&id, &p); err != nil {
+			return nil, err
+		}
+		prices[id] = p
+	}
+	return prices, rows.Err()
 }

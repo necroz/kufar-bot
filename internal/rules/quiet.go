@@ -14,6 +14,13 @@ func (m *Monitor) deliver(ctx context.Context, rule model.Rule, pending []kufar.
 	if len(pending) == 0 {
 		return nil, ""
 	}
+	pending, err := m.uniqueAds(rule, pending, now)
+	if err != nil {
+		return nil, err.Error()
+	}
+	if len(pending) == 0 {
+		return nil, ""
+	}
 	q, err := m.st.Quiet(rule.OwnerID)
 	if err != nil {
 		return nil, err.Error()
