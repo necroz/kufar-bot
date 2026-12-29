@@ -27,16 +27,20 @@ func (b *Bot) sendSearchResults(owner int64, r model.Rule, ads []kufar.Ad) error
 	if err := b.store.RememberAds(owner, ads, b.now()); err != nil {
 		return err
 	}
+	return b.sendText(owner, formatAdsList(r, ads), listActions(ads, 0))
+}
+
+func listActions(ads []kufar.Ad, offset int) *tgbotapi.InlineKeyboardMarkup {
 	var keys tgbotapi.InlineKeyboardMarkup
 	for i, a := range ads {
 		if a.ID > 0 {
-			keys.InlineKeyboard = append(keys.InlineKeyboard, adActions(a, fmt.Sprintf("№%d", i+1)))
+			keys.InlineKeyboard = append(keys.InlineKeyboard, adActions(a, fmt.Sprintf("№%d", offset+i+1)))
 		}
 	}
 	if len(keys.InlineKeyboard) == 0 {
-		return b.sendText(owner, formatAdsList(r, ads), nil)
+		return nil
 	}
-	return b.sendText(owner, formatAdsList(r, ads), &keys)
+	return &keys
 }
 
 func (b *Bot) sendFavorites(owner, before int64) error {

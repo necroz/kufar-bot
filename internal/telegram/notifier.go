@@ -171,12 +171,13 @@ func (b *Bot) NotifyNewAds(ctx context.Context, ownerID int64, rule model.Rule, 
 		delivered = append(delivered, ad.ID)
 	}
 	for len(digestAds) > 0 {
-		text, n := formatAdsDigest(rule, digestAds, len(ads)-maxCards-len(digestAds))
+		offset := len(ads) - maxCards - len(digestAds)
+		text, n := formatAdsDigest(rule, digestAds, offset)
 		if n == 0 {
 			return partial(delivered, errors.New("telegram: ссылка не помещается в дайджест"))
 		}
 		err := b.sendWithRetry(ctx, ownerID, func() error {
-			_, sendErr := b.tg.SendMessage(ownerID, text, nil)
+			_, sendErr := b.tg.SendMessage(ownerID, text, listActions(digestAds[:n], offset))
 			return sendErr
 		})
 		if err != nil {
@@ -422,7 +423,8 @@ func formatAdsDigest(rule model.Rule, ads []kufar.Ad, offset int) (string, int) 
 	sb.WriteString(header)
 	used := utf8.RuneCountInString(header)
 	count := 0
-	for i, ad := range ads {
+	// Не более десяти строк кнопок в одном сообщении.
+	for i, ad := range ads[:min(10, len(ads))] {
 		title := strings.TrimSpace(ad.Subject)
 		if title == "" {
 			title = "Без названия"

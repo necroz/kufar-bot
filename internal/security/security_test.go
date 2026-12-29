@@ -1270,3 +1270,61 @@ func TestSecurityLogsDoNotLeakSecretsOrUserText(t *testing.T) {
 		t.Fatalf("в лог попали секреты конфигурации: %q", logs)
 	}
 }
+
+func TestQuietSharedAdAndBlockedSellerAfterRestart(t *testing.T) {
+	env := newSecurityEnv(t, securityConfig(0))
+	for _, owner := range []int64{10, 20} {
+		env.mustUser(owner, "owner")
+		env.createRule(owner, model.Rule{Queries: []string{"q"}, Enabled: true, IntervalSeconds: 7200})
+	}
+	env.createRule(10, model.Rule{Queries: []string{"q"}, Enabled: true, IntervalSeconds: 7200})
+	env.send(10, "owner", "/quiet 13:00 13:30")
+	a := kufar.Ad{ID: 1, AccountID: "seller", Subject: "router", URL: "https://kufar.by/item/1", ListTime: securityBaseTime.Add(time.Minute)}
+	b := a
+	b.ID = 2
+	b.AccountID = "other"
+	b.Subject = "modem"
+	env.kufar.setAds(a, b)
+	m := rules.NewMonitor(env.store, env.kufar, env.bot, nil, env.cfg.Limits)
+	if err := m.RunOnce(context.Background(), securityBaseTime.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if len(env.tg.messagesTo(10)) != 1 || len(env.tg.messagesTo(20)) != 2 {
+		t.Fatal("quiet hour isolation")
+	}
+	env.send(10, "owner", "/show 1")
+	env.callback(10, "hide:1", 1)
+	env.callback(10, "fav:2", 1)
+	if err := env.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(env.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	bot := telegram.NewBot(env.cfg, st, rules.NewService(st, env.kufar, env.cfg.Limits, nil), env.tg, telegram.WithBotClock(env.clock.Now), telegram.WithBotSleep(env.clock.Sleep))
+	m = rules.NewMonitor(st, env.kufar, bot, nil, env.cfg.Limits)
+	env.kufar.setAds()
+	if err := m.RunOnce(context.Background(), securityBaseTime.Add(31*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.tg.messagesTo(10); len(got) != 3 || !strings.Contains(got[2].text, "modem") {
+		t.Fatalf("expected one deferred delivery, got %d messages", len(got))
+	}
+	favorites, _, err := st.Favorites(10, 0)
+	if err != nil || len(favorites) != 1 || favorites[0].ID != 2 {
+		t.Fatal(favorites, err)
+	}
+	if err := st.DeleteUser(10); err != nil {
+		t.Fatal(err)
+	}
+	favorites, _, err = st.Favorites(10, 0)
+	if err != nil || len(favorites) != 0 {
+		t.Fatal("favorites not cleared")
+	}
+	blocks, err := st.BlockedSellers(10)
+	if err != nil || len(blocks) != 0 {
+		t.Fatal("blocks not cleared")
+	}
+}

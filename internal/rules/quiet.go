@@ -33,24 +33,22 @@ func (m *Monitor) deliver(ctx context.Context, rule model.Rule, pending []kufar.
 	}
 	postErrorText := ""
 	var deliveredAds []kufar.Ad
-	if len(pending) > 0 {
-		if m.n != nil {
-			err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, pending)
-			if err != nil {
-				postErrorText = monitorErrorText(err, []model.Rule{rule})
-				var partial *PartialNotifyError
-				if errors.As(err, &partial) {
-					deliveredAds = filterAdsByIDs(pending, partial.Delivered)
-				}
-				m.setLastErrorText(postErrorText)
-				slog.Error("не удалось отправить уведомление о лотах",
-					"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", postErrorText)
-			} else {
-				deliveredAds = pending
+	if m.n != nil {
+		err := m.n.NotifyNewAds(ctx, rule.OwnerID, rule, pending)
+		if err != nil {
+			postErrorText = monitorErrorText(err, []model.Rule{rule})
+			var partial *PartialNotifyError
+			if errors.As(err, &partial) {
+				deliveredAds = filterAdsByIDs(pending, partial.Delivered)
 			}
+			m.setLastErrorText(postErrorText)
+			slog.Error("не удалось отправить уведомление о лотах",
+				"rule_id", rule.ID, "owner_id", rule.OwnerID, "error", postErrorText)
 		} else {
 			deliveredAds = pending
 		}
+	} else {
+		deliveredAds = pending
 	}
 
 	// В seen попадают только реально доставленные новые лоты. При частичной

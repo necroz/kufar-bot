@@ -88,6 +88,14 @@ func (b *Bot) handleRuleCallback(ctx context.Context, q *tgbotapi.CallbackQuery,
 			}
 			return true, b.handleRuleDeleteCancel(ctx, q, ownerID, id)
 		}
+	case strings.HasPrefix(data, "deals:"):
+		if _, ok := ParseCallbackRuleID(data, "deals:"); !ok {
+			return true, b.answerMalformedRuleCallback(q)
+		}
+		if err := b.tg.AnswerCallback(q.ID, ""); err != nil {
+			return true, err
+		}
+		return true, b.handleDeals(ctx, ownerID, strings.TrimPrefix(data, "deals:"))
 	case strings.HasPrefix(data, cbPriceDrop):
 		id, ok := ParseCallbackRuleID(data, cbPriceDrop)
 		if !ok {

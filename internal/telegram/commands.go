@@ -148,6 +148,11 @@ func (b *Bot) sendStatus(ctx context.Context, chatID, ownerID int64) error {
 	}
 	var sb strings.Builder
 	sb.WriteString("<b>Состояние бота</b>")
+	quiet, err := b.store.Quiet(ownerID)
+	if err != nil {
+		return err
+	}
+	sb.WriteString("\nТихие часы: " + quietLabel(quiet))
 	// Статус MQTT/планировщика видит только владелец инстанса.
 	if b.canSeeStatus(ownerID) {
 		if status := strings.TrimSpace(b.statusSource()); status != "" {

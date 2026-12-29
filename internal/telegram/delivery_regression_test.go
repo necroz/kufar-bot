@@ -30,7 +30,7 @@ func TestDigestDelivery(t *testing.T) {
 	count := 0
 	for _, m := range tg.messageList() {
 		count += strings.Count(m.text, "<a href=")
-		if m.markup != nil {
+		if m.markup != nil && m.markup.InlineKeyboard[0][0].URL != nil {
 			count++
 		}
 	}
