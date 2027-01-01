@@ -23,12 +23,16 @@ type fakeSearcher struct {
 	calls      int
 	ads        []kufar.Ad
 	categories []kufar.Category
+	err        error
 }
 
 func (f *fakeSearcher) Search(_ context.Context, _ kufar.SearchRequest) (kufar.SearchResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
+	if f.err != nil {
+		return kufar.SearchResponse{}, f.err
+	}
 	return kufar.SearchResponse{Ads: append([]kufar.Ad(nil), f.ads...)}, nil
 }
 

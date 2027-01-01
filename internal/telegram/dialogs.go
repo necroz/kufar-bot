@@ -687,7 +687,28 @@ func (b *Bot) runEditPrompt(ctx context.Context, chatID, userID, ruleID int64, m
 		return b.replyEditError(chatID, err)
 	}
 	b.clearDialog(userID)
-	return b.sendText(chatID, formatRuleCard(updated), ruleKeyboard(updated))
+	return b.sendRuleEditResult(ctx, chatID, userID, ruleID, updated)
+}
+
+// sendRuleEditResult отправляет карточку изменённого правила и сразу
+// показывает текущие подходящие лоты (как «Показать сейчас»), не меняя seen
+// и строгую отсечку уведомлений по baseline. Сбой разового поиска не отменяет
+// уже сохранённую правку.
+func (b *Bot) sendRuleEditResult(ctx context.Context, chatID, ownerID, ruleID int64, updated model.Rule) error {
+	if err := b.sendText(chatID, formatRuleCard(updated), ruleKeyboard(updated)); err != nil {
+		return err
+	}
+	rule, ads, err := b.showRule(ctx, ownerID, ruleID)
+	if err != nil {
+		if errors.Is(err, rules.ErrNotFound) {
+			return nil
+		}
+		if errors.Is(err, errRuleSearchFailed) {
+			return b.sendText(chatID, "Правило сохранено, но сейчас не удалось проверить подходящие лоты. Нажмите «Показать сейчас» позже.", nil)
+		}
+		return err
+	}
+	return b.sendSearchResults(ownerID, rule, ads)
 }
 
 func (b *Bot) applyRuleEdit(ctx context.Context, ownerID, ruleID int64, mutate func(*model.Rule) error) (model.Rule, error) {
@@ -1342,7 +1363,7 @@ func (b *Bot) applyEditField(ctx context.Context, q *tgbotapi.CallbackQuery, cha
 	if err := b.answerCallbackIf(q, answer); err != nil {
 		return err
 	}
-	return b.sendText(chatID, formatRuleCard(updated), ruleKeyboard(updated))
+	return b.sendRuleEditResult(ctx, chatID, ownerID, ruleID, updated)
 }
 
 func (b *Bot) applyEditCallback(ctx context.Context, q *tgbotapi.CallbackQuery, ownerID, chatID, ruleID int64, mutate func(*model.Rule) error) error {
@@ -1358,7 +1379,7 @@ func (b *Bot) applyEditCallback(ctx context.Context, q *tgbotapi.CallbackQuery, 
 	if err := b.answerCallbackIf(q, "Сохранено"); err != nil {
 		return err
 	}
-	return b.sendText(chatID, formatRuleCard(updated), ruleKeyboard(updated))
+	return b.sendRuleEditResult(ctx, chatID, ownerID, ruleID, updated)
 }
 
 // parseEditCallbackData разбирает "edit:<field>:<ruleID>[:<value>]".
